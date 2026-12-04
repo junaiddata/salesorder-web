@@ -3,7 +3,8 @@ Item Monthly Sales - the "Sold Qty" tab and its "Proposed Budget 2027" column.
 
 Kept apart from the Sales Amount / Unit Price code. Budget saving is in item_monthly_sales_budget.py.
 
-  * Sold qty = invoice qty + credit-memo qty (returns and cancellation documents are stored negative).
+  * Sold qty = invoice qty + credit-memo qty (returns are stored negative). Cancelled documents (csYes) and
+    their cancellation documents (csCancellation) are not counted. Item Average Sales uses the same figures.
   * Every item of the Items master is listed, with or without sales. Brand / Search pick ITEMS; the sales of a
     picked item are always its full sales for the year (within the salesman / store filters and user scope).
   * The budget is one company-wide whole number per item. Everyone sees it, only Role = Admin may change it.
@@ -56,8 +57,11 @@ def build_rows(f):
                 it['brand'] = r['item__item_firm']
             it['m'][month - 1] += r['qty'] or ZERO
 
-    _add(f['inv_items_all'], 'invoice__posting_date__month')
-    _add(f['cm_items_all'], 'credit_memo__posting_date__month')
+    # A cancelled document and its cancellation document are both left out. Their quantities do not always
+    # offset each other: cancellation invoices are stored with a positive quantity, so adding both counted it twice.
+    cancelled = ['csYes', 'csCancellation']
+    _add(f['inv_items_all'].exclude(invoice__cancel_status__in=cancelled), 'invoice__posting_date__month')
+    _add(f['cm_items_all'].exclude(credit_memo__cancel_status__in=cancelled), 'credit_memo__posting_date__month')
 
     master = {}
     for code, desc, firm in Items.objects.values_list('item_code', 'item_description', 'item_firm').iterator():

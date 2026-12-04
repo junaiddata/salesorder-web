@@ -72,6 +72,20 @@ class SoldQtyTests(TestCase):
         self.assertEqual(rows['A1']['total'], D(13))
         self.assertFalse(rows['C1']['sold'])
 
+    def test_cancelled_documents_are_not_counted(self):
+        # stored as the SAP sync stores them: a cancelled invoice and its cancellation both have a positive qty
+        self._doc(SAPARInvoice, SAPARInvoiceItem, 'X1', 1, self.a, 40, 'KADER')
+        self._doc(SAPARInvoice, SAPARInvoiceItem, 'X2', 1, self.a, 40, 'KADER')
+        self._doc(SAPARCreditMemo, SAPARCreditMemoItem, 'X3', 3, self.a, -6, 'KADER')
+        self._doc(SAPARCreditMemo, SAPARCreditMemoItem, 'X4', 3, self.a, 6, 'KADER')
+        for number, status in (('X1', 'csYes'), ('X2', 'csCancellation')):
+            SAPARInvoice.objects.filter(invoice_number=number).update(cancel_status=status)
+        for number, status in (('X3', 'csYes'), ('X4', 'csCancellation')):
+            SAPARCreditMemo.objects.filter(credit_memo_number=number).update(cancel_status=status)
+        SAPARInvoice.objects.filter(invoice_number='I1').update(cancel_status='csNo')
+        row = self.rows()['A1']                              # other documents have no status: still counted
+        self.assertEqual((row['m'][0], row['m'][2], row['total']), (D(10), D(3), D(13)))
+
     def test_filters(self):
         self.assertEqual(set(self.rows(brand='ACME')), {'A1', 'C1'})
         self.assertEqual(set(self.rows(q='never')), {'C1'})
