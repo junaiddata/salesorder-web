@@ -8,9 +8,11 @@ from django.test import TestCase, override_settings
 from django.urls import reverse
 from openpyxl import load_workbook
 
-from .models import Items, Role, SAPARCreditMemo, SAPARCreditMemoItem, SAPARInvoice, SAPARInvoiceItem
+from .models import (ItemAveragePrice, ItemBudget, Items, Role, SAPARCreditMemo, SAPARCreditMemoItem, SAPARInvoice,
+                     SAPARInvoiceItem)
 
 PAGE = reverse('item_average_sales')
+SAVE = reverse('item_average_sales_price')
 
 
 @override_settings(ALLOWED_HOSTS=['testserver'])
@@ -105,10 +107,52 @@ class ItemAverageSalesTests(TestCase):
         from pypdf import PdfReader
         resp = self.client.get(PAGE, {'export': 'xlsx'})
         sheet = list(load_workbook(io.BytesIO(resp.content)).worksheets[0].iter_rows(values_only=True))
-        self.assertEqual(sheet[0][-1], 'Selling Amount')
+        self.assertEqual((sheet[0][-3], sheet[0][-1]), ('Selling Amount', 'Budget Amount 2027'))
+        self.assertTrue(sheet[0][-2].startswith('Current Year Avg Selling Price 2026'))   # '... to date' in 2026
         self.assertEqual(sheet[1][0], 'A1')
-        self.assertEqual(sheet[1][-3:], (300, 12.33, 3699))
+        self.assertEqual(sheet[1][-5:], (300, 12.33, 3699, 15, 4500))
         resp = self.client.get(PAGE, {'export': 'pdf'})
         text = '\n'.join(p.extract_text() for p in PdfReader(io.BytesIO(resp.content)).pages)
         self.assertIn('3,699.00', text)
         self.assertIn('(Mar)', text)
+
+    def test_budget_price_starts_with_the_current_year_average(self):
+        self.invoice('N1', 2026, self.a, 200, 19, month=11)      # (600 x 15 + 200 x 19) / 800
+        a = self.rows()['A1']
+        self.assertEqual((a['current_price'], a['budget_price'], a['edited']), (D('16.00'), D('16.00'), False))
+        self.assertEqual(a['budget_amount'], D('5866.72'))        # 366.67 x 16.00
+        self.assertEqual(a['amount'], D('5012.38'))               # the 3-year figures: 366.67 x 13.67
+
+    def test_saved_price_changes_the_budget_amount_only(self):
+        resp = self.client.post(SAVE, {'item': 'A1', 'price': '20.5'})
+        self.assertEqual(resp.json(), {'ok': True, 'price': '20.50'})
+        a = self.rows()['A1']
+        self.assertEqual((a['budget_price'], a['budget_amount'], a['edited']), (D('20.50'), D('6150.00'), True))
+        self.assertEqual((a['current_price'], a['avg_price'], a['amount']), (D('15.00'), D('12.33'), D('3699.00')))
+        self.assertFalse(ItemBudget.objects.exists())             # Item Monthly Sales budgets are untouched
+        self.client.post(SAVE, {'item': 'A1', 'price': ''})
+        a = self.rows()['A1']
+        self.assertEqual((a['budget_price'], a['edited']), (D('15.00'), False))
+        self.assertFalse(ItemAveragePrice.objects.exists())
+
+    def test_item_not_sold_this_year_has_no_budget_price_until_typed(self):
+        c = Items.objects.get(item_code='C1')
+        self.invoice('O1', 2024, c, 30, 4)
+        row = self.rows()['C1']
+        self.assertEqual((row['current_price'], row['budget_price'], row['budget_amount']), (None, None, None))
+        self.client.post(SAVE, {'item': 'C1', 'price': '5'})
+        self.assertEqual(self.rows()['C1']['budget_amount'], D('50.00'))
+
+    def test_bad_values_are_refused(self):
+        for data in ({'item': 'A1', 'price': '-1'}, {'item': 'A1', 'price': '1,5'}, {'item': 'A1', 'price': 'abc'},
+                     {'item': 'NOPE', 'price': '1'}, {'price': '1'}, {'item': 'A1'}):
+            self.assertEqual(self.client.post(SAVE, data).status_code, 400, data)
+        self.assertEqual(self.client.get(SAVE).status_code, 405)
+        self.assertFalse(ItemAveragePrice.objects.exists())
+
+    def test_only_an_admin_can_edit(self):
+        self.assertContains(self.client.get(PAGE), 'class="price-input')
+        self.login('kader', 'Salesman')
+        self.assertNotContains(self.client.get(PAGE), 'class="price-input')
+        self.assertEqual(self.client.post(SAVE, {'item': 'A1', 'price': '1'}).status_code, 403)
+        self.assertFalse(ItemAveragePrice.objects.exists())

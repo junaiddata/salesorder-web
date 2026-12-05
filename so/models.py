@@ -1602,3 +1602,20 @@ class ItemBudget(models.Model):
 
     def __str__(self):
         return f'{self.item_code} {self.year}: qty {self.qty}, amount {self.amount}, price {self.unit_price}'
+
+
+class ItemAveragePrice(models.Model):
+    """Budget selling price typed by an admin on the Item Average Sales page. Without a row the page uses the
+    current year's average selling price. Separate from ItemBudget: Item Monthly Sales is not affected.
+    """
+    item_code = models.CharField(max_length=100)
+    year = models.PositiveSmallIntegerField()
+    price = models.DecimalField(max_digits=12, decimal_places=2)
+    updated_by = models.ForeignKey(User, on_delete=models.SET_NULL, null=True, blank=True, related_name='+')
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        constraints = [models.UniqueConstraint(fields=['item_code', 'year'], name='uniq_item_avg_price_item_year')]
+
+    def __str__(self):
+        return f'{self.item_code} {self.year}: {self.price}'

@@ -265,6 +265,7 @@ urlpatterns += [
     path('item-monthly-sales/lines/', item_monthly_sales_views.item_monthly_sales_lines, name='item_monthly_sales_lines'),
     path('item-monthly-sales/budget/', item_monthly_sales_budget.save_item_budget, name='item_monthly_sales_budget'),
     path('item-average-sales/', item_average_sales_views.item_average_sales, name='item_average_sales'),
+    path('item-average-sales/price/', item_average_sales_views.save_item_average_price, name='item_average_sales_price'),
     path('saparinvoices/customer-item-monthwise-analysis/', customer_item_monthwise_analysis_views.customer_item_monthwise_analysis, name='customer_item_monthwise_analysis'),
     path('saparinvoices/customer-item-monthwise-analysis/export-pdf/', customer_item_monthwise_analysis_views.export_customer_item_monthwise_analysis_pdf, name='export_customer_item_monthwise_analysis_pdf'),
     path('saparinvoices/customer-item-yearwise-analysis/', customer_item_yearwise_analysis_views.customer_item_yearwise_analysis, name='customer_item_yearwise_analysis'),
