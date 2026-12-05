@@ -8,11 +8,12 @@ from django.test import TestCase, override_settings
 from django.urls import reverse
 from openpyxl import load_workbook
 
-from .models import (ItemAveragePrice, ItemBudget, Items, Role, SAPARCreditMemo, SAPARCreditMemoItem, SAPARInvoice,
-                     SAPARInvoiceItem)
+from .models import (ItemAverageCost, ItemAveragePrice, ItemBudget, Items, Role, SAPARCreditMemo, SAPARCreditMemoItem,
+                     SAPARInvoice, SAPARInvoiceItem)
 
 PAGE = reverse('item_average_sales')
 SAVE = reverse('item_average_sales_price')
+SAVE_COST = reverse('item_average_sales_cost')
 
 
 @override_settings(ALLOWED_HOSTS=['testserver'])
@@ -107,10 +108,11 @@ class ItemAverageSalesTests(TestCase):
         from pypdf import PdfReader
         resp = self.client.get(PAGE, {'export': 'xlsx'})
         sheet = list(load_workbook(io.BytesIO(resp.content)).worksheets[0].iter_rows(values_only=True))
-        self.assertEqual((sheet[0][-3], sheet[0][-1]), ('Selling Amount', 'Budget Amount 2027'))
+        self.assertEqual((sheet[0][-5], sheet[0][-3], sheet[0][-1]),
+                         ('Selling Amount', 'Purchase Cost 2027', 'Budget Amount 2027'))
         self.assertEqual(sheet[0][-2], 'Avg Selling Price 2027')
         self.assertEqual(sheet[1][0], 'A1')
-        self.assertEqual(sheet[1][-5:], (300, 12.33, 3699, 15, 4500))
+        self.assertEqual(sheet[1][-7:], (300, 12.33, 3699, None, None, 15, 4500))
         resp = self.client.get(PAGE, {'export': 'pdf'})
         text = '\n'.join(p.extract_text() for p in PdfReader(io.BytesIO(resp.content)).pages)
         self.assertIn('3,699.00', text)
@@ -128,7 +130,7 @@ class ItemAverageSalesTests(TestCase):
         self.assertEqual((totals['items'], totals['qty']), (14, [D(130), D(200), D(636)]))
         self.assertEqual((totals['avg_qty'], totals['amount'], totals['budget_amount'], totals['unpriced']),
                          (D('322.00'), D('3763.00'), D('4524.00'), 1))
-        self.assertContains(resp, 'data-total="4,524.00" data-items="14" data-unpriced="1"')
+        self.assertContains(resp, 'data-total="4,524.00" data-items="14" data-missing="1"')
         self.assertContains(resp, '3,763.00')
         second = self.client.get(PAGE, {'brand': 'ACME', 'page_size': 10, 'page': 2})
         self.assertEqual(second.context['totals'], totals)
@@ -179,8 +181,8 @@ class ItemAverageSalesTests(TestCase):
         ws = self.sheet(totals='1')
         total = [c.value for c in ws[ws.max_row]]
         self.assertEqual(total, ['Total', None, None, 130, None, 200, None, 610, None, 313.33, None, 3748.99,
-                                 None, 4509.99])
-        self.assertEqual(ws.auto_filter.ref, 'A1:N4')                        # totals stay out of the filter
+                                 None, None, None, 4509.99])
+        self.assertEqual(ws.auto_filter.ref, 'A1:P4')                        # totals stay out of the filter
         self.assertTrue(all(c.value is None for c in ws[ws.max_row - 1]))
         text = self.pdf_text(totals='1', col=['qty2026', 'budget_amount'])
         self.assertIn('Total', text)
@@ -189,7 +191,7 @@ class ItemAverageSalesTests(TestCase):
         self.assertNotIn('4,509.99', self.pdf_text())                        # no totals unless asked for
 
     def test_export_with_odd_choices(self):
-        self.assertEqual(self.sheet(col=['nope']).max_column, 14)            # nothing known: everything
+        self.assertEqual(self.sheet(col=['nope']).max_column, 16)            # nothing known: everything
         self.assertEqual(self.sheet(col=['description']).max_column, 2)
         for fields in (['description'], ['brand'], ['qty2024']):
             self.assertIn('A1', self.pdf_text(col=fields, totals='1'))
@@ -199,8 +201,86 @@ class ItemAverageSalesTests(TestCase):
 
     def test_page_offers_the_field_choice(self):
         resp = self.client.get(PAGE, {'brand': 'ACME', 'col': 'brand', 'totals': '1'})
-        self.assertContains(resp, 'class="export-field"', count=13)
+        self.assertContains(resp, 'class="export-field"', count=15)
         self.assertContains(resp, 'href="?brand=ACME&export=pdf"')           # old choices are not carried along
+
+    def master_cost(self, code, cost):
+        Items.objects.filter(item_code=code).update(item_cost=cost)
+
+    def test_purchase_cost_starts_with_the_current_item_cost(self):
+        self.master_cost('A1', 11.499999)                            # a float in the master: shown as 11.50
+        self.master_cost('B1', 0)                                    # 0 means no cost
+        rows = self.rows()
+        a = rows['A1']
+        self.assertEqual((a['current_cost'], a['budget_cost'], a['cost_edited']), (D('11.50'), D('11.50'), False))
+        self.assertEqual((rows['B1']['current_cost'], rows['B1']['budget_cost']), (None, None))
+        self.assertEqual((a['amount'], a['budget_price'], a['budget_amount']), (D('3699.00'), D('15.00'), D('4500.00')))
+        resp = self.client.get(PAGE)
+        self.assertContains(resp, 'data-total="3,450.00" data-items="2" data-missing="1"')   # 300 x 11.50
+        self.assertNotContains(resp, 'Purchased')
+        self.assertNotContains(resp, 'Purchase Amount<br>')                                  # no such column
+        self.master_cost('A1', 13)                                   # the page follows the master
+        self.assertEqual(self.rows()['A1']['budget_cost'], D('13.00'))
+        for cost in (-4, 0.001):
+            self.master_cost('A1', cost)
+            self.assertIsNone(self.rows()['A1']['budget_cost'])
+
+    def test_saved_cost_changes_the_purchase_figures_only(self):
+        self.master_cost('A1', 11.5)
+        resp = self.client.post(SAVE_COST, {'item': 'A1', 'cost': '12'})
+        self.assertEqual(resp.json(), {'ok': True, 'cost': '12.00'})
+        self.client.post(SAVE_COST, {'item': 'B1', 'cost': '2'})     # an item never purchased
+        rows = self.rows()
+        a = rows['A1']
+        self.assertEqual((a['current_cost'], a['budget_cost'], a['cost_edited']), (D('11.50'), D('12.00'), True))
+        self.assertEqual((a['budget_price'], a['budget_amount'], a['edited']), (D('15.00'), D('4500.00'), False))
+        self.assertEqual(rows['B1']['purchase_amount'], D('6.66'))
+        self.assertContains(self.client.get(PAGE), 'data-total="3,606.66" data-items="2" data-missing="0"')
+        self.assertFalse(ItemAveragePrice.objects.exists())
+        self.assertEqual(Items.objects.get(item_code='A1').item_cost, 11.5)
+        self.client.post(SAVE_COST, {'item': 'A1', 'cost': ''})
+        a = self.rows()['A1']
+        self.assertEqual((a['budget_cost'], a['cost_edited']), (D('11.50'), False))
+        self.assertEqual(list(ItemAverageCost.objects.values_list('item_code', flat=True)), ['B1'])
+
+    def test_cost_in_excel_and_pdf(self):
+        self.master_cost('A1', 11.5)
+        self.client.post(SAVE_COST, {'item': 'A1', 'cost': '12'})
+        ws = self.sheet(col=['current_cost', 'budget_cost'], totals='1')
+        self.assertEqual([c.value for c in ws[2]], ['A1', 11.5, 12])
+        self.assertEqual(ws['B1'].value, 'Current Cost')
+        self.assertIn('(edited)', ws['C2'].number_format)
+        self.assertEqual([c.value for c in ws[ws.max_row]], ['Total', None, None])
+        info = ' '.join(str(r[1]) for r in ws.parent['Filter'].iter_rows(values_only=True))
+        self.assertIn('Total Purchase Amount 2027 (Avg Qty x Purchase Cost 2027): 3,600.00', info)
+        text = ' '.join(self.pdf_text(totals='1').split())
+        for part in ('11.50', '12.00', '3,600.00'):
+            self.assertIn(part, text)
+
+    def test_costs_are_for_admins_only(self):
+        self.master_cost('A1', 11.57)
+        self.login('kader', 'Salesman')
+        resp = self.client.get(PAGE)
+        self.assertNotIn('current_cost', resp.context['rows'][0])
+        for hidden in ('11.57', 'Purchase Cost', 'Current<br>Cost', 'id="purchase-total"', 'value="budget_cost"'):
+            self.assertNotContains(resp, hidden)
+        for params in ({}, {'col': ['current_cost', 'budget_cost'], 'totals': '1'}):
+            ws = self.sheet(**params)
+            cells = [str(c.value) for s in ws.parent for row in s.iter_rows() for c in row]
+            self.assertFalse([v for v in cells if '11.57' in v or 'Purchase' in v or 'Current Cost' in v])
+            text = self.pdf_text(**params)
+            self.assertNotIn('11.57', text)
+            self.assertNotIn('Purchase', text)
+            self.assertNotIn('Current Cost', text)
+        self.assertEqual(self.client.post(SAVE_COST, {'item': 'A1', 'cost': '1'}).status_code, 403)
+        self.assertFalse(ItemAverageCost.objects.exists())
+
+    def test_bad_costs_are_refused(self):
+        for data in ({'item': 'A1', 'cost': '-1'}, {'item': 'A1', 'cost': 'abc'}, {'item': 'NOPE', 'cost': '1'},
+                     {'cost': '1'}, {'item': 'A1'}, {'item': 'A1', 'price': '1'}):
+            self.assertEqual(self.client.post(SAVE_COST, data).status_code, 400, data)
+        self.assertEqual(self.client.get(SAVE_COST).status_code, 405)
+        self.assertFalse(ItemAverageCost.objects.exists())
 
     def test_budget_price_starts_with_the_current_year_last_month_price(self):
         self.invoice('N1', 2026, self.a, 200, 19, month=11)      # March sold at 15, November at 19

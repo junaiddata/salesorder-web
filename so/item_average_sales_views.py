@@ -23,6 +23,12 @@ Items without a 2027 price add nothing to the Budget Amount 2027 total, so their
 
 Excel and PDF can be limited to some fields (?col=..., Item Code is always there) and can end with a totals
 row (?totals=1). Without these every field is exported and there is no totals row.
+
+Purchase cost, for admins only (screen and downloads):
+  * Current Cost = the cost in the Item Master (Items.item_cost) today; blank when it is not above 0.
+    Store and salesman filters do not change it.
+  * Purchase Cost 2027 = the cost an admin typed (ItemAverageCost), else the Current Cost.
+  * Total Purchase Amount 2027 = sum of Avg Qty x Purchase Cost 2027. There is no column for it.
 """
 import calendar
 from datetime import date
@@ -43,7 +49,7 @@ from .item_monthly_sales_budget import BUDGET_YEAR, _item_exists, can_edit_budge
 from .item_monthly_sales_export import PDF_ROW_LIMIT
 from .item_monthly_sales_qty import _qty_text, build_rows
 from .item_monthly_sales_views import _filters, _price_lines
-from .models import ItemAveragePrice, Items
+from .models import ItemAverageCost, ItemAveragePrice, Items
 
 YEARS = (2024, 2025, 2026)
 ZERO = Decimal('0')
@@ -51,8 +57,8 @@ CENT = Decimal('0.01')
 TITLE = 'Item Average Sales'
 # the figure columns of the table / exports, in order
 NUMBER_KEYS = tuple(f'{kind}{year}' for year in YEARS for kind in ('qty', 'price')) + (
-    'avg_qty', 'avg_price', 'amount', 'budget_price', 'budget_amount')
-FIELD_KEYS = ('description', 'brand') + NUMBER_KEYS
+    'avg_qty', 'avg_price', 'amount', 'current_cost', 'budget_cost', 'budget_price', 'budget_amount')
+COST_KEYS = ('current_cost', 'budget_cost')          # admins only
 
 
 def _round(v):
@@ -144,6 +150,33 @@ def build_average_rows(year_filters, q, brand_filter):
     return rows
 
 
+def _current_costs():
+    """{item_code: Item Master cost} of the items that have one."""
+    costs = {}
+    for code, cost in Items.objects.filter(item_cost__gt=0).values_list('item_code', 'item_cost').iterator():
+        value = _round(Decimal(str(cost)))     # the master keeps it as a float
+        if value > 0:
+            costs[(code or '').strip()] = value
+    return costs
+
+
+def add_purchase_costs(rows):
+    """Add the purchase cost figures to the rows of build_average_rows."""
+    current = _current_costs()
+    saved = dict(ItemAverageCost.objects.filter(year=BUDGET_YEAR).values_list('item_code', 'cost'))
+    for it in rows:
+        it['current_cost'] = current.get(it['item_code'])
+        it['cost_edited'] = it['item_code'] in saved
+        it['budget_cost'] = saved[it['item_code']] if it['cost_edited'] else it['current_cost']
+        it['purchase_amount'] = None if it['budget_cost'] is None else _round(it['avg_qty'] * it['budget_cost'])
+
+
+def _purchase_total(rows):
+    """(Total Purchase Amount of the budget year, or None when no item has a cost; items without a cost)."""
+    values = [it['purchase_amount'] for it in rows if it['purchase_amount'] is not None]
+    return (sum(values, ZERO) if values else None), len(rows) - len(values)
+
+
 def _totals(rows):
     """Totals of build_average_rows. Amounts are sums of the rounded item figures; None when no item has one."""
     def total(key):
@@ -176,8 +209,12 @@ def _money(v):
     return '' if v is None else f'{v:,.2f}'
 
 
-def _cells(it):
-    """Screen / PDF texts of one row, in column order."""
+def _number_keys(show_cost):
+    return tuple(k for k in NUMBER_KEYS if show_cost or k not in COST_KEYS)
+
+
+def _cells(it, show_cost=False):
+    """Screen / PDF texts of one row, in the order of _number_keys."""
     cells = []
     for qty, price, month in zip(it['qty'], it['price'], it['month']):
         cells.append({'text': _qty_text(qty) if qty else '', 'neg': qty < 0, 'cls': 'group'})
@@ -186,35 +223,46 @@ def _cells(it):
     cells.append({'text': _qty_text(it['avg_qty']), 'neg': it['avg_qty'] < 0, 'cls': 'group avg'})
     cells.append({'text': _money(it['avg_price']), 'neg': False, 'cls': 'avg'})
     cells.append({'text': _money(amount), 'neg': amount is not None and amount < 0, 'cls': 'avg amt'})
+    if show_cost:
+        cells.append({'text': _money(it['current_cost']), 'neg': False, 'cls': 'group'})
+        cells.append({'text': _money(it['budget_cost']), 'neg': False, 'cls': 'budget', 'edit': 'cost',
+                      'month': 'edited' if it['cost_edited'] else ''})
     budget = it['budget_amount']
-    cells.append({'text': _money(it['budget_price']), 'neg': False, 'cls': 'group budget', 'edit': True,
+    cells.append({'text': _money(it['budget_price']), 'neg': False, 'cls': 'group budget', 'edit': 'price',
                   'month': 'edited' if it['edited'] else ''})
     cells.append({'text': _money(budget), 'neg': budget is not None and budget < 0, 'cls': 'budget amt budget-amt'})
     return cells
 
 
-def _headings():
-    heads = []
+def _labels():
+    """{figure column: heading}"""
+    labels = {}
     for year in YEARS:
-        heads += [f'Qty {_year_label(year)}', f'Last Month Price {_year_label(year)}']
-    return heads + ['Avg Qty (3 yrs)', 'Avg Selling Price (3 yrs)', 'Selling Amount',
-                    f'Avg Selling Price {BUDGET_YEAR}',
-                    f'Budget Amount {BUDGET_YEAR}']
+        labels[f'qty{year}'] = f'Qty {_year_label(year)}'
+        labels[f'price{year}'] = f'Last Month Price {_year_label(year)}'
+    labels.update(avg_qty='Avg Qty (3 yrs)', avg_price='Avg Selling Price (3 yrs)', amount='Selling Amount',
+                  current_cost='Current Cost',
+                  budget_cost=f'Purchase Cost {BUDGET_YEAR}', budget_price=f'Avg Selling Price {BUDGET_YEAR}',
+                  budget_amount=f'Budget Amount {BUDGET_YEAR}')
+    return labels
 
 
-def _export_fields(wanted):
-    """The fields to export, in table order. Nothing (or nothing known) asked for means all of them."""
-    wanted = set(wanted) & set(FIELD_KEYS)
-    return tuple(k for k in FIELD_KEYS if not wanted or k in wanted)
+def _export_fields(wanted, show_cost):
+    """The fields to export, in table order. Nothing (or nothing known) asked for means all the user may see."""
+    allowed = ('description', 'brand') + _number_keys(show_cost)
+    wanted = set(wanted) & set(allowed)
+    return tuple(k for k in allowed if not wanted or k in wanted)
 
 
-def _field_groups():
+def _field_groups(show_cost):
     """The check boxes of the export popup: (group, [(key, label)])."""
-    labels = dict(zip(NUMBER_KEYS, _headings()))
+    labels = _labels()
     groups = [('Item details', [('description', 'Description'), ('brand', 'Brand')])]
     for year in YEARS:
         groups.append((_year_label(year), [(k, labels[k]) for k in (f'qty{year}', f'price{year}')]))
     groups.append(('3-year figures', [(k, labels[k]) for k in ('avg_qty', 'avg_price', 'amount')]))
+    if show_cost:
+        groups.append(('Purchase cost', [(k, labels[k]) for k in COST_KEYS]))
     groups.append((str(BUDGET_YEAR), [(k, labels[k]) for k in ('budget_price', 'budget_amount')]))
     return groups
 
@@ -231,6 +279,12 @@ def _unpriced_note(unpriced):
     return f'Items without a {BUDGET_YEAR} price (nothing in the budget total): {unpriced}'
 
 
+def _purchase_note(rows):
+    total, uncosted = _purchase_total(rows)
+    return (f'Total Purchase Amount {BUDGET_YEAR} (Avg Qty x Purchase Cost {BUDGET_YEAR}): {_money(total) or "-"}. '
+            f'Items without a {BUDGET_YEAR} purchase cost: {uncosted}')
+
+
 @login_required
 def item_average_sales(request):
     year_filters = [_year_filters(request, year) for year in YEARS]
@@ -245,6 +299,9 @@ def item_average_sales(request):
     page_size = max(10, min(page_size, 200))
 
     rows = build_average_rows(year_filters, q, brand_filter)
+    show_cost = can_edit_budget(request.user)      # purchase costs are for admins only
+    if show_cost:
+        add_purchase_costs(rows)
 
     export = request.GET.get('export', '').strip().lower()
     if export in ('xlsx', 'pdf'):
@@ -254,7 +311,7 @@ def item_average_sales(request):
             ('Salesman', ', '.join(salesman_filter) or 'All'),
             ('Search', q or '-'),
         ]
-        fields = _export_fields(request.GET.getlist('col'))
+        fields = _export_fields(request.GET.getlist('col'), show_cost)
         with_totals = request.GET.get('totals') == '1' and bool(rows)
         if export == 'xlsx':
             return _xlsx_response(rows, filter_lines, fields, with_totals)
@@ -269,7 +326,7 @@ def item_average_sales(request):
     page_obj = paginator.get_page(request.GET.get('page'))
     page_rows = list(page_obj.object_list)
     for it in page_rows:
-        it['cells'] = _cells(it)
+        it['cells'] = _cells(it, show_cost)
 
     params = request.GET.copy()
     params.pop('page', None)
@@ -278,8 +335,16 @@ def item_average_sales(request):
 
     totals = _totals(rows)          # every matching item, not only the ones of this page
 
+    purchase = {}
+    if show_cost:
+        total, uncosted = _purchase_total(rows)
+        purchase = {'purchase_total_text': _money(total), 'purchase_total_neg': total is not None and total < 0,
+                    'uncosted': uncosted}
+
     return render(request, 'item_average_sales/page.html', {
-        'totals': totals, 'total_cards': _total_cards(totals), 'field_groups': _field_groups(),
+        **purchase, 'show_cost': show_cost,
+        'column_count': 2 + len(_number_keys(show_cost)),
+        'totals': totals, 'total_cards': _total_cards(totals), 'field_groups': _field_groups(show_cost),
         'budget_total_text': _money(totals['budget_amount']),
         'budget_total_neg': totals['budget_amount'] is not None and totals['budget_amount'] < 0,
         'year_labels': [_year_label(y) for y in YEARS],
@@ -318,6 +383,29 @@ def save_item_average_price(request):
     return JsonResponse({'ok': True, 'price': None if price is None else str(price)})
 
 
+@login_required
+@require_POST
+def save_item_average_cost(request):
+    """POST item + cost. An empty cost removes the saved one: the current cost applies again."""
+    if not can_edit_budget(request.user):
+        return JsonResponse({'ok': False, 'error': 'Only an admin can change the cost.'}, status=403)
+    code = request.POST.get('item', '').strip()
+    if not code or len(code) > 100 or 'cost' not in request.POST:
+        return JsonResponse({'ok': False, 'error': 'Bad request.'}, status=400)
+    try:
+        cost = parse_budget_value('unit_price', request.POST['cost'])    # same number rules as a price
+    except ValueError as exc:
+        return JsonResponse({'ok': False, 'error': str(exc)}, status=400)
+    if cost is None:
+        ItemAverageCost.objects.filter(item_code=code, year=BUDGET_YEAR).delete()
+    else:
+        if not _item_exists(code):
+            return JsonResponse({'ok': False, 'error': 'Unknown item.'}, status=400)
+        ItemAverageCost.objects.update_or_create(
+            item_code=code, year=BUDGET_YEAR, defaults={'cost': cost, 'updated_by': request.user})
+    return JsonResponse({'ok': True, 'cost': None if cost is None else str(cost)})
+
+
 # ---------------------------------------------------------------- Excel / PDF
 
 def _xlsx_response(rows, filter_lines, fields, with_totals):
@@ -328,7 +416,7 @@ def _xlsx_response(rows, filter_lines, fields, with_totals):
     wb = Workbook()
     ws = wb.active
     ws.title = TITLE
-    labels = dict(zip(NUMBER_KEYS, _headings()), description='Description', brand='Brand')
+    labels = dict(_labels(), description='Description', brand='Brand')
     keys = ('item_code',) + fields
     column_of = {key: n for n, key in enumerate(keys, start=1)}
     head = ['Item Code'] + [labels[k] for k in fields]
@@ -367,6 +455,11 @@ def _xlsx_response(rows, filter_lines, fields, with_totals):
                 put_format(n, f'price{year}', f'#,##0.00 "({month})"')
         for key in ('avg_qty', 'avg_price', 'amount', 'budget_price', 'budget_amount'):
             put_number(n, key, it[key])
+        put_number(n, 'current_cost', it.get('current_cost'))
+        if 'budget_cost' in column_of:
+            put_number(n, 'budget_cost', it['budget_cost'])
+            if it['cost_edited']:
+                put_format(n, 'budget_cost', '#,##0.00 "(edited)"')
         if it['edited']:
             put_format(n, 'budget_price', '#,##0.00 "(edited)"')
         for key in ('amount', 'budget_amount'):
@@ -406,6 +499,12 @@ def _xlsx_response(rows, filter_lines, fields, with_totals):
     info.append(['Items', len(rows)])
     if with_totals and 'budget_amount' in column_of:
         info.append(['Note', _unpriced_note(unpriced)])
+    if set(COST_KEYS) & set(fields):
+        info.append(['Cost rules', 'Current Cost = the Item Master cost at the time of export. '
+                                   f'Purchase Cost {BUDGET_YEAR} = that cost unless an admin typed one '
+                                   '(marked edited).'])
+    if with_totals and 'budget_cost' in column_of:
+        info.append(['Note', _purchase_note(rows)])
     info.column_dimensions['A'].width = 14
     info.column_dimensions['B'].width = 90
 
@@ -430,9 +529,11 @@ def _pdf_response(rows, filter_lines, fields, with_totals):
     title = ParagraphStyle('iat', parent=base, fontName='Helvetica-Bold', fontSize=14, leading=18)
 
     show_brand = 'brand' in fields
-    numbers = [i for i, key in enumerate(NUMBER_KEYS) if key in fields]
-    headings = _headings()
-    heads = ['Item'] + (['Brand'] if show_brand else []) + [headings[i] for i in numbers]
+    show_cost = bool(set(COST_KEYS) & set(fields))    # fields never holds a cost for a non-admin
+    available = _number_keys(show_cost)
+    numbers = [i for i, key in enumerate(available) if key in fields]
+    labels = _labels()
+    heads = ['Item'] + (['Brand'] if show_brand else []) + [labels[available[i]] for i in numbers]
     text_columns = len(heads) - len(numbers)
     data = [[Paragraph(h, hcell if i < text_columns else hcell_r) for i, h in enumerate(heads)]]
     for it in rows:
@@ -440,7 +541,7 @@ def _pdf_response(rows, filter_lines, fields, with_totals):
         if it['description'] and 'description' in fields:
             item += f"<br/>{escape(it['description'])}"
         line = [Paragraph(item, cell)] + ([Paragraph(escape(it['brand'] or '-'), brand_style)] if show_brand else [])
-        cells = _cells(it)
+        cells = _cells(it, show_cost)
         for c in (cells[i] for i in numbers):
             text = c['text'] or '-'
             if c.get('month'):
@@ -455,7 +556,7 @@ def _pdf_response(rows, filter_lines, fields, with_totals):
         bold = ParagraphStyle('iat_text', parent=cell, fontName='Helvetica-Bold')
         bold_num = ParagraphStyle('iat_num', parent=num, fontName='Helvetica-Bold')
         line = [Paragraph('Total', bold)] + ([''] if show_brand else [])
-        for key in (NUMBER_KEYS[i] for i in numbers):
+        for key in (available[i] for i in numbers):
             value = values.get(key)
             text = '' if value is None else _qty_text(value) if 'qty' in key else _money(value)
             line.append(Paragraph(f'<font color="#b91c1c">{text}</font>' if text.startswith('-') else text, bold_num))
@@ -463,7 +564,9 @@ def _pdf_response(rows, filter_lines, fields, with_totals):
 
     page = landscape(A4)
     usable = page[0] - 16 * mm
-    number_widths = [15 * mm, 15 * mm] * len(YEARS) + [16 * mm, 18 * mm, 22 * mm, 20 * mm, 22 * mm]
+    width_of = dict(avg_qty=16, avg_price=18, amount=22, current_cost=17, budget_cost=17, budget_price=20,
+                    budget_amount=22)                          # mm; the year columns are 15
+    number_widths = [width_of.get(key, 15) * mm for key in available]
     item_width = usable - 20 * mm - sum(number_widths)     # what is left when every field is shown
     if 'description' not in fields:
         item_width = 30 * mm
@@ -495,6 +598,8 @@ def _pdf_response(rows, filter_lines, fields, with_totals):
     doc = SimpleDocTemplate(buf, pagesize=page, leftMargin=8 * mm, rightMargin=8 * mm, topMargin=8 * mm,
                             bottomMargin=11 * mm, title=TITLE)
     notes = [Paragraph(_unpriced_note(unpriced), cell)] if with_totals and 'budget_amount' in fields else []
+    if with_totals and 'budget_cost' in fields:
+        notes.append(Paragraph(_purchase_note(rows), cell))
     doc.build([Paragraph(TITLE, title),
                Paragraph('Selling Amount = 3-year average sold qty x average of the yearly last month prices. '
                          f'Budget Amount {BUDGET_YEAR} = 3-year average sold qty x Avg Selling Price {BUDGET_YEAR}.',

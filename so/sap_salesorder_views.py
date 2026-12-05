@@ -1,3 +1,4 @@
+from openpyxl.cell.cell import ILLEGAL_CHARACTERS_RE
 from django.shortcuts import render, redirect, get_object_or_404
 from django.urls import reverse
 from django.contrib.auth.decorators import login_required
@@ -6844,6 +6845,13 @@ def arinvoice_list(request):
     })
 
 
+def _excel_safe(value):
+    """Strip control characters (present in some SAP text) that openpyxl rejects."""
+    if isinstance(value, str):
+        return ILLEGAL_CHARACTERS_RE.sub('', value)
+    return value
+
+
 @login_required
 def export_arinvoice_list_excel(request):
     """
@@ -6852,7 +6860,6 @@ def export_arinvoice_list_excel(request):
     """
     from django.http import HttpResponse
     from io import BytesIO
-    from openpyxl.cell.cell import ILLEGAL_CHARACTERS_RE
 
     # 1. APPLY FILTERS (Exact copy from arinvoice_list)
     qs = SAPARInvoice.objects.all()
@@ -6982,12 +6989,7 @@ def export_arinvoice_list_excel(request):
             total_without_vat = float(invoice.doc_total_without_vat) if invoice.doc_total_without_vat else 0.0
             row_data['Total GP'] = total_gp
             row_data['GP%'] = round((total_gp / total_without_vat * 100), 2) if total_without_vat else 0.0
-        # Strip control characters (present in some SAP text) that openpyxl rejects
-        row_data = {
-            key: ILLEGAL_CHARACTERS_RE.sub('', value) if isinstance(value, str) else value
-            for key, value in row_data.items()
-        }
-        data.append(row_data)
+        data.append({key: _excel_safe(value) for key, value in row_data.items()})
 
     # 3. CREATE EXCEL FILE
     df = pd.DataFrame(data)
@@ -7778,7 +7780,7 @@ def export_combined_sales_invoices_excel(request):
     data.sort(key=lambda x: (x['Posting Date'], x['Document Number']), reverse=True)
     
     # Create DataFrame
-    df = pd.DataFrame(data)
+    df = pd.DataFrame([{key: _excel_safe(value) for key, value in row.items()} for row in data])
     
     # Create Excel file
     output = BytesIO()
@@ -8401,7 +8403,7 @@ def export_combined_itemwise_excel(request):
 
     for row_idx, row_data in enumerate(data, 2):
         for col_idx, h in enumerate(headers, 1):
-            val = row_data.get(h, '')
+            val = _excel_safe(row_data.get(h, ''))
             c = ws.cell(row=row_idx, column=col_idx, value=val)
             c.border = thin_border
             if h in ('Quantity', 'Net Sale', 'Gross Profit'):
