@@ -6852,7 +6852,8 @@ def export_arinvoice_list_excel(request):
     """
     from django.http import HttpResponse
     from io import BytesIO
-    
+    from openpyxl.cell.cell import ILLEGAL_CHARACTERS_RE
+
     # 1. APPLY FILTERS (Exact copy from arinvoice_list)
     qs = SAPARInvoice.objects.all()
     
@@ -6981,11 +6982,16 @@ def export_arinvoice_list_excel(request):
             total_without_vat = float(invoice.doc_total_without_vat) if invoice.doc_total_without_vat else 0.0
             row_data['Total GP'] = total_gp
             row_data['GP%'] = round((total_gp / total_without_vat * 100), 2) if total_without_vat else 0.0
+        # Strip control characters (present in some SAP text) that openpyxl rejects
+        row_data = {
+            key: ILLEGAL_CHARACTERS_RE.sub('', value) if isinstance(value, str) else value
+            for key, value in row_data.items()
+        }
         data.append(row_data)
-    
+
     # 3. CREATE EXCEL FILE
     df = pd.DataFrame(data)
-    
+
     # Create Excel writer
     output = BytesIO()
     with pd.ExcelWriter(output, engine='openpyxl') as writer:
