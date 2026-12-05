@@ -108,7 +108,7 @@ class ItemAverageSalesTests(TestCase):
         resp = self.client.get(PAGE, {'export': 'xlsx'})
         sheet = list(load_workbook(io.BytesIO(resp.content)).worksheets[0].iter_rows(values_only=True))
         self.assertEqual((sheet[0][-3], sheet[0][-1]), ('Selling Amount', 'Budget Amount 2027'))
-        self.assertTrue(sheet[0][-2].startswith('Current Year Avg Selling Price 2026'))   # '... to date' in 2026
+        self.assertEqual(sheet[0][-2], 'Avg Selling Price 2027')
         self.assertEqual(sheet[1][0], 'A1')
         self.assertEqual(sheet[1][-5:], (300, 12.33, 3699, 15, 4500))
         resp = self.client.get(PAGE, {'export': 'pdf'})
@@ -116,11 +116,97 @@ class ItemAverageSalesTests(TestCase):
         self.assertIn('3,699.00', text)
         self.assertIn('(Mar)', text)
 
-    def test_budget_price_starts_with_the_current_year_average(self):
-        self.invoice('N1', 2026, self.a, 200, 19, month=11)      # (600 x 15 + 200 x 19) / 800
+    def test_totals_cover_every_filtered_item_on_all_pages(self):
+        for n in range(12):                                      # more items than one page of 10
+            item = Items.objects.create(item_code=f'P{n:02}', item_description='Fitting', item_firm='ACME')
+            self.invoice(f'P{n}', 2026, item, 3, 2)              # avg qty 1, amount 2, budget 2
+        old = Items.objects.get(item_code='C1')                  # ACME, not sold in 2026: no 2027 price
+        self.invoice('O1', 2024, old, 30, 4)
+        resp = self.client.get(PAGE, {'brand': 'ACME', 'page_size': 10})
+        self.assertEqual(len(resp.context['rows']), 10)
+        totals = resp.context['totals']
+        self.assertEqual((totals['items'], totals['qty']), (14, [D(130), D(200), D(636)]))
+        self.assertEqual((totals['avg_qty'], totals['amount'], totals['budget_amount'], totals['unpriced']),
+                         (D('322.00'), D('3763.00'), D('4524.00'), 1))
+        self.assertContains(resp, 'data-total="4,524.00" data-items="14" data-unpriced="1"')
+        self.assertContains(resp, '3,763.00')
+        second = self.client.get(PAGE, {'brand': 'ACME', 'page_size': 10, 'page': 2})
+        self.assertEqual(second.context['totals'], totals)
+
+    def test_totals_follow_saved_prices_and_user_access(self):
+        self.client.post(SAVE, {'item': 'A1', 'price': '20'})
+        self.assertEqual(self.client.get(PAGE).context['totals']['budget_amount'], D('6009.99'))
+        self.login('kader', 'Salesman')                          # sees A1 only, and the totals too
+        resp = self.client.get(PAGE)
+        self.assertEqual((resp.context['totals']['items'], resp.context['totals']['budget_amount']), (1, D('6000.00')))
+        self.assertContains(resp, '6,000.00')
+
+    def test_totals_without_sales(self):
+        resp = self.client.get(PAGE, {'q': 'nothing matches this'})
+        totals = resp.context['totals']
+        self.assertEqual((totals['items'], totals['amount'], totals['budget_amount']), (0, None, None))
+        self.assertContains(resp, 'data-total="" data-items="0"')
+
+    def sheet(self, **params):
+        resp = self.client.get(PAGE, {'export': 'xlsx', **params})
+        self.assertEqual(resp.status_code, 200)
+        return load_workbook(io.BytesIO(resp.content)).worksheets[0]
+
+    def pdf_text(self, **params):
+        from pypdf import PdfReader
+        resp = self.client.get(PAGE, {'export': 'pdf', **params})
+        self.assertEqual(resp.status_code, 200)
+        return '\n'.join(p.extract_text() for p in PdfReader(io.BytesIO(resp.content)).pages)
+
+    def test_export_only_the_chosen_fields(self):
+        self.client.post(SAVE, {'item': 'A1', 'price': '20'})
+        ws = self.sheet(col=['budget_price', 'brand', 'price2026'])          # table order, not asked order
+        self.assertEqual([c.value for c in ws[1]],
+                         ['Item Code', 'Brand', ws['C1'].value, 'Avg Selling Price 2027'])
+        self.assertTrue(ws['C1'].value.startswith('Last Month Price 2026'))
+        self.assertEqual([c.value for c in ws[2]], ['A1', 'ACME', 15, 20])
+        self.assertIn('(Mar)', ws['C2'].number_format)                        # formats move with their column
+        self.assertIn('(edited)', ws['D2'].number_format)
+        self.assertEqual((ws.freeze_panes, ws.max_row), ('C2', 3))
+        text = self.pdf_text(col=['amount'])
+        self.assertIn('3,699.00', text)
+        for hidden in ('Pipe', 'ACME', '6,000.00', 'Total'):
+            self.assertNotIn(hidden, text)
+
+    def test_export_totals_row(self):
+        old = Items.objects.get(item_code='C1')                              # no 2027 price
+        self.invoice('O1', 2024, old, 30, 4)
+        ws = self.sheet(totals='1')
+        total = [c.value for c in ws[ws.max_row]]
+        self.assertEqual(total, ['Total', None, None, 130, None, 200, None, 610, None, 313.33, None, 3748.99,
+                                 None, 4509.99])
+        self.assertEqual(ws.auto_filter.ref, 'A1:N4')                        # totals stay out of the filter
+        self.assertTrue(all(c.value is None for c in ws[ws.max_row - 1]))
+        text = self.pdf_text(totals='1', col=['qty2026', 'budget_amount'])
+        self.assertIn('Total', text)
+        self.assertIn('4,509.99', text)
+        self.assertIn('nothing in the budget total): 1', text)
+        self.assertNotIn('4,509.99', self.pdf_text())                        # no totals unless asked for
+
+    def test_export_with_odd_choices(self):
+        self.assertEqual(self.sheet(col=['nope']).max_column, 14)            # nothing known: everything
+        self.assertEqual(self.sheet(col=['description']).max_column, 2)
+        for fields in (['description'], ['brand'], ['qty2024']):
+            self.assertIn('A1', self.pdf_text(col=fields, totals='1'))
+        for export in ('xlsx', 'pdf'):
+            resp = self.client.get(PAGE, {'export': export, 'totals': '1', 'q': 'nothing matches this'})
+            self.assertEqual(resp.status_code, 200)
+
+    def test_page_offers_the_field_choice(self):
+        resp = self.client.get(PAGE, {'brand': 'ACME', 'col': 'brand', 'totals': '1'})
+        self.assertContains(resp, 'class="export-field"', count=13)
+        self.assertContains(resp, 'href="?brand=ACME&export=pdf"')           # old choices are not carried along
+
+    def test_budget_price_starts_with_the_current_year_last_month_price(self):
+        self.invoice('N1', 2026, self.a, 200, 19, month=11)      # March sold at 15, November at 19
         a = self.rows()['A1']
-        self.assertEqual((a['current_price'], a['budget_price'], a['edited']), (D('16.00'), D('16.00'), False))
-        self.assertEqual(a['budget_amount'], D('5866.72'))        # 366.67 x 16.00
+        self.assertEqual((a['price'][2], a['budget_price'], a['edited']), (D('19.00'), D('19.00'), False))
+        self.assertEqual(a['budget_amount'], D('6966.73'))        # 366.67 x 19.00
         self.assertEqual(a['amount'], D('5012.38'))               # the 3-year figures: 366.67 x 13.67
 
     def test_saved_price_changes_the_budget_amount_only(self):
