@@ -146,6 +146,8 @@
     .modal.lines { max-width: 880px; }
     th.col-bud, td.col-bud { border-left: 2px solid var(--border); text-align: right; white-space: nowrap; }
     th.col-bud { white-space: normal; min-width: 130px; max-width: 160px; }
+    th.col-avg { white-space: normal; min-width: 70px; }
+    td.col-avg { font-weight: 700; }
     .budget-input { width: 96px; padding: 4px 7px; font: inherit; text-align: right; border: 1px solid var(--border); border-radius: 6px; background: var(--surface); }
     .budget-input:focus { border-color: var(--primary); outline: none; box-shadow: 0 0 0 2px rgba(44,85,48,0.12); }
     .budget-input.failed { border-color: #b91c1c; background: #fef2f2; }
@@ -159,7 +161,7 @@
     <header class="header">
       <div>
         <h1>Item Monthly Sales</h1>
-        <p>{% if view == 'price' %}{% if pmode == 'avg' %}Average unit price (weighted by quantity), per item, month by month{% else %}Latest unit price (most recent invoice line of the month), per item, month by month{% endif %}{% elif view == 'qty' %}Sold quantity (invoices less returns), per item, month by month{% else %}Net sales amount (invoices less credit memos), per item, month by month{% endif %} &middot; {{ selected_year }}</p>
+        <p>{% if view == 'price' %}{% if pmode == 'avg' %}Average unit price (weighted by quantity), per item, month by month{% else %}Latest unit price (most recent invoice line of the month), per item, month by month{% endif %}{% elif view == 'qty' %}Sold quantity (invoices less returns), per item, month by month{% else %}Net sales amount (invoices less credit memos), per item, month by month{% endif %} &middot; {{ selected_year }}{% if plan %} &middot; for the 2027 budget{% endif %}</p>
       </div>
       <div class="header-actions">
         <a class="btn btn-secondary" href="{% url 'home' %}">Home</a>
@@ -168,18 +170,18 @@
 
     <div class="card filters-card">
       <form class="filters-grid" method="get">
-        <input type="hidden" name="view" value="{{ view }}">
+        <input type="hidden" name="view" value="{% if plan %}2027{% else %}{{ view }}{% endif %}">
         {% if pmode == 'avg' %}<input type="hidden" name="pmode" value="avg">{% endif %}
         <div class="field">
           <label>Search</label>
           <input class="input" type="text" name="q" value="{{ filters.q }}" placeholder="Item code or description...">
         </div>
-        <div class="field">
+        {% if not plan %}<div class="field">
           <label>Year</label>
           <select class="select" name="year">
             {% for y in years %}<option value="{{ y }}" {% if y == selected_year %}selected{% endif %}>{{ y }}</option>{% endfor %}
           </select>
-        </div>
+        </div>{% endif %}
         <div class="field">
           <label>Store</label>
           <select class="select" name="store">
@@ -225,7 +227,7 @@
           <input class="input" type="number" name="page_size" min="10" max="200" value="{{ filters.page_size }}">
         </div>
         <div class="field" style="display:flex;gap:8px;">
-          <a class="btn btn-secondary" href="{% url 'item_monthly_sales' %}{% if view == 'qty' %}?view=qty{% endif %}">Clear</a>
+          <a class="btn btn-secondary" href="{% url 'item_monthly_sales' %}{% if plan %}?view=2027{% elif view == 'qty' %}?view=qty{% endif %}">Clear</a>
           <button class="btn btn-primary" type="submit">Apply</button>
         </div>
         <div class="field" style="display:flex;gap:8px;">
@@ -239,7 +241,8 @@
       <div class="view-switch">
         <a href="?{{ qs_noview }}{% if qs_noview %}&{% endif %}view=amount" class="{% if view == 'amount' %}on{% endif %}">Sales Amount</a>
         <a href="?{{ qs_noview }}{% if qs_noview %}&{% endif %}view=price" class="{% if view == 'price' %}on{% endif %}">Average Unit Selling Price</a>
-        <a href="?{{ qs_noview }}{% if qs_noview %}&{% endif %}view=qty" class="{% if view == 'qty' %}on{% endif %}">Sold Qty</a>
+        <a href="?{{ qs_noview }}{% if qs_noview %}&{% endif %}view=qty" class="{% if view == 'qty' and not plan %}on{% endif %}">Sold Qty</a>
+        <a href="?{{ qs_noview }}{% if qs_noview %}&{% endif %}view=2027" class="{% if plan %}on{% endif %}">2027</a>
       </div>
       {% if view == 'price' %}
       {# Latest | Average switch hidden for now - the unit-price view always shows the average #}
@@ -267,6 +270,10 @@
               <th class="col-tot">{% if view == 'price' %}{% if pmode == 'avg' %}Last Month Avg{% else %}Latest{% endif %}{% elif view == 'qty' %}Total Qty{% else %}Total{% endif %}</th>
               <th class="col-trend">Trend</th>
               {% if view == 'price' %}<th class="col-chg" title="Change from the January price (or the first month with a price) to the {% if pmode == 'avg' %}last month's average{% else %}latest price{% endif %}">Change in Price %<br><span class="th-sub">({% if pmode == 'avg' %}from Jan to last month average{% else %}from Jan to latest price{% endif %})</span></th>{% endif %}
+              {% if view == 'qty' %}<th class="col-avg" title="Sold qty of the three years of Item Average Sales &divide; 3, whatever year is selected">{{ avg_label }}</th>{% endif %}
+              {% if plan %}<th class="col-avg" title="Avg Qty (3 yrs) minus Total Qty">Variance</th>{% endif %}
+              {% if show_cost %}<th class="col-avg" title="Cost in the Item Master today">Current<br>Cost</th>
+              <th class="col-bud" title="Company-wide figure, changed on the Item Average Sales page">Purchase Cost<br>2027</th>{% endif %}
               <th class="col-bud" title="Company-wide figure: the salesman and store filters do not change it">{{ budget_label }}</th>
             </tr>
           </thead>
@@ -300,13 +307,17 @@
                 {% else %}<span class="zero">&ndash;</span>{% endif %}
               </td>
               {% endif %}
+              {% if view == 'qty' %}{% if r.avg_text %}<td class="col-avg{% if r.avg_qty < 0 %} neg{% endif %}">{{ r.avg_text }}</td>{% else %}<td class="col-avg zero">&ndash;</td>{% endif %}{% endif %}
+              {% if plan %}{% if r.variance_text %}<td class="col-avg{% if r.variance < 0 %} neg{% endif %}">{{ r.variance_text }}</td>{% else %}<td class="col-avg zero">&ndash;</td>{% endif %}{% endif %}
+              {% if show_cost %}{% if r.current_cost_text %}<td class="col-avg">{{ r.current_cost_text }}</td>{% else %}<td class="col-avg zero">&ndash;</td>{% endif %}
+              <td class="col-bud">{% if r.budget_cost_text %}{{ r.budget_cost_text }}{% if r.cost_edited %}<span class="budget-status">edited</span>{% endif %}{% else %}<span class="zero">&ndash;</span>{% endif %}</td>{% endif %}
               <td class="col-bud">
                 {% if can_edit_budget %}<input type="text" inputmode="{% if budget_field == 'unit_price' %}decimal{% else %}numeric{% endif %}" class="budget-input" maxlength="16" autocomplete="off" aria-label="{{ budget_label }} for {{ r.item_code }}" data-item="{{ r.item_code }}" data-field="{{ budget_field }}" value="{{ r.budget_input }}"><span class="budget-status"></span>
                 {% elif r.budget_text %}{{ r.budget_text }}{% else %}<span class="zero">&ndash;</span>{% endif %}
               </td>
             </tr>
             {% empty %}
-            <tr><td colspan="{% if view == 'price' %}18{% else %}17{% endif %}" class="empty-state">No sales found for the selected filters.</td></tr>
+            <tr><td colspan="{% if show_cost %}21{% elif plan %}19{% elif view == 'amount' %}17{% else %}18{% endif %}" class="empty-state">No sales found for the selected filters.</td></tr>
             {% endfor %}
           </tbody>
           {# Totals row hidden for now #}

@@ -3,6 +3,8 @@ Item Monthly Sales - read-only page showing, for every item, month by month:
   * view=amount (default): the net SALES AMOUNT (invoices + credit memos, credit-memo values are
     stored negative - same definition as the other sales reports)
   * view=qty: sold quantity (see item_monthly_sales_qty.py)
+  * view=2027: the Sold Qty tab fixed to the year 2025, as the history to plan 2027 from. It shows and saves
+    the same proposed 2027 quantity budget as view=qty.
 Every view has its own proposed 2027 budget column (see item_monthly_sales_budget.py).
   * view=price: the LATEST UNIT PRICE of the month (price of the most recent invoice line). Clicking a
     cell lists every invoice line of that item in that month (loaded on click by `item_monthly_sales_lines`).
@@ -17,6 +19,7 @@ import calendar
 import json
 from datetime import date
 from decimal import ROUND_HALF_UP, Decimal
+from types import SimpleNamespace
 
 from django.contrib.auth.decorators import login_required
 from django.core.paginator import Paginator
@@ -27,7 +30,7 @@ from django.shortcuts import render
 from .brandwise_sales_analysis_views import MONTH_NAMES_SHORT, _net_value_expr
 from .item_monthly_sales_budget import LABELS, VIEW_FIELD, add_budget_cells, budgets_for, can_edit_budget
 from .item_monthly_sales_export import PDF_ROW_LIMIT, pdf_response, xlsx_response
-from .item_monthly_sales_qty import qty_view
+from .item_monthly_sales_qty import PLAN_VIEW, PLAN_YEAR, qty_view
 from .models import Items, SAPARCreditMemo, SAPARCreditMemoItem, SAPARInvoice, SAPARInvoiceItem
 from .sap_salesorder_views import salesman_scope_q_salesorder
 
@@ -113,6 +116,13 @@ def _price_change(prices):
     }
 
 
+def _plan_filters(request):
+    """The filters of the 2027 tab: those of the address, with the year fixed to PLAN_YEAR."""
+    params = request.GET.copy()
+    params['year'] = str(PLAN_YEAR)
+    return _filters(SimpleNamespace(GET=params, user=request.user))
+
+
 @login_required
 def item_monthly_sales(request):
     f = _filters(request)
@@ -121,7 +131,7 @@ def item_monthly_sales(request):
     inv_items, cm_items = f['inv_items'], f['cm_items']
 
     view = request.GET.get('view', '').strip().lower()
-    view = view if view in ('price', 'qty') else 'amount'
+    view = view if view in ('price', 'qty', PLAN_VIEW) else 'amount'
     # unit-price view only: 'latest' (default, last invoice line of the month) or 'avg' (weighted average)
     # The Latest option is switched off for now (kept in the code): the unit-price view always shows the average.
     pmode = 'avg' if view == 'price' else 'latest'
@@ -131,9 +141,11 @@ def item_monthly_sales(request):
         page_size = 50
     page_size = max(10, min(page_size, 200))
 
-    if view == 'qty':
+    if view in ('qty', PLAN_VIEW):
         export = request.GET.get('export', '').strip().lower()
-        return qty_view(request, f, page_size, export if export in ('xlsx', 'pdf') else '')
+        plan = view == PLAN_VIEW
+        return qty_view(request, _plan_filters(request) if plan else f, page_size,
+                        export if export in ('xlsx', 'pdf') else '', plan=plan)
 
     items = {}  # item_code -> {'description', 'brand', 'm': [12 amounts]}
 

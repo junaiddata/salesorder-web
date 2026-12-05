@@ -160,14 +160,21 @@ def _current_costs():
     return costs
 
 
-def add_purchase_costs(rows):
-    """Add the purchase cost figures to the rows of build_average_rows."""
+def add_costs(rows):
+    """Set Current Cost and the Purchase Cost of the budget year on rows having an item_code.
+    Also used by the 2027 tab of Item Monthly Sales."""
     current = _current_costs()
     saved = dict(ItemAverageCost.objects.filter(year=BUDGET_YEAR).values_list('item_code', 'cost'))
     for it in rows:
         it['current_cost'] = current.get(it['item_code'])
         it['cost_edited'] = it['item_code'] in saved
         it['budget_cost'] = saved[it['item_code']] if it['cost_edited'] else it['current_cost']
+
+
+def add_purchase_costs(rows):
+    """Add the purchase cost figures to the rows of build_average_rows."""
+    add_costs(rows)
+    for it in rows:
         it['purchase_amount'] = None if it['budget_cost'] is None else _round(it['avg_qty'] * it['budget_cost'])
 
 
