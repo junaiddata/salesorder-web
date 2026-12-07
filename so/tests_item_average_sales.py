@@ -109,11 +109,11 @@ class ItemAverageSalesTests(TestCase):
         from pypdf import PdfReader
         resp = self.client.get(PAGE, {'export': 'xlsx'})
         sheet = list(load_workbook(io.BytesIO(resp.content)).worksheets[0].iter_rows(values_only=True))
-        self.assertEqual((sheet[0][-5], sheet[0][-3], sheet[0][-1]),
-                         ('Selling Amount', 'Purchase Cost 2027', 'Budget Amount 2027'))
+        self.assertEqual((sheet[0][-6], sheet[0][-4], sheet[0][-3], sheet[0][-1]),
+                         ('Selling Amount', 'Purchase Cost 2027', 'Total Purchase Cost 2027', 'Budget Amount 2027'))
         self.assertEqual(sheet[0][-2], 'Avg Selling Price 2027')
         self.assertEqual(sheet[1][0], 'A1')
-        self.assertEqual(sheet[1][-7:], (300, 12.33, 3699, None, None, 15, 4500))
+        self.assertEqual(sheet[1][-8:], (300, 12.33, 3699, None, None, None, 15, 4500))
         resp = self.client.get(PAGE, {'export': 'pdf'})
         text = '\n'.join(p.extract_text() for p in PdfReader(io.BytesIO(resp.content)).pages)
         self.assertIn('3,699.00', text)
@@ -182,8 +182,8 @@ class ItemAverageSalesTests(TestCase):
         ws = self.sheet(totals='1')
         total = [c.value for c in ws[ws.max_row]]
         self.assertEqual(total, ['Total', None, None, 130, None, 200, None, 610, None, 313.33, None, 3748.99,
-                                 None, None, None, 4509.99])
-        self.assertEqual(ws.auto_filter.ref, 'A1:P4')                        # totals stay out of the filter
+                                 None, None, None, None, 4509.99])
+        self.assertEqual(ws.auto_filter.ref, 'A1:Q4')                        # totals stay out of the filter
         self.assertTrue(all(c.value is None for c in ws[ws.max_row - 1]))
         text = self.pdf_text(totals='1', col=['qty2026', 'budget_amount'])
         self.assertIn('Total', text)
@@ -192,7 +192,7 @@ class ItemAverageSalesTests(TestCase):
         self.assertNotIn('4,509.99', self.pdf_text())                        # no totals unless asked for
 
     def test_export_with_odd_choices(self):
-        self.assertEqual(self.sheet(col=['nope']).max_column, 16)            # nothing known: everything
+        self.assertEqual(self.sheet(col=['nope']).max_column, 17)            # nothing known: everything
         self.assertEqual(self.sheet(col=['description']).max_column, 2)
         for fields in (['description'], ['brand'], ['qty2024']):
             self.assertIn('A1', self.pdf_text(col=fields, totals='1'))
@@ -202,7 +202,7 @@ class ItemAverageSalesTests(TestCase):
 
     def test_page_offers_the_field_choice(self):
         resp = self.client.get(PAGE, {'brand': 'ACME', 'col': 'brand', 'totals': '1'})
-        self.assertContains(resp, 'class="export-field"', count=15)
+        self.assertContains(resp, 'class="export-field"', count=16)
         self.assertContains(resp, 'href="?brand=ACME&export=pdf"')           # old choices are not carried along
 
     def master_cost(self, code, cost):
@@ -217,9 +217,11 @@ class ItemAverageSalesTests(TestCase):
         self.assertEqual((rows['B1']['current_cost'], rows['B1']['budget_cost']), (None, None))
         self.assertEqual((a['amount'], a['budget_price'], a['budget_amount']), (D('3699.00'), D('15.00'), D('4500.00')))
         resp = self.client.get(PAGE)
-        self.assertContains(resp, 'data-total="11.50" data-items="2" data-missing="1"')   # the cost, not x qty
+        self.assertEqual((a['purchase_amount'], rows['B1']['purchase_amount']), (D('3450.00'), None))   # 300 x 11.50
+        self.assertContains(resp, 'data-total="3,450.00" data-items="2" data-missing="1"')
+        self.assertContains(resp, 'Total Purchase Cost<br>2027')
+        self.assertContains(resp, 'purchase-amt">3,450.00</td>')
         self.assertNotContains(resp, 'Purchased')
-        self.assertNotContains(resp, 'Purchase Amount<br>')                                  # no such column
         self.master_cost('A1', 13)                                   # the page follows the master
         self.assertEqual(self.rows()['A1']['budget_cost'], D('13.00'))
         for cost in (-4, 0.001):
@@ -236,7 +238,10 @@ class ItemAverageSalesTests(TestCase):
         self.assertEqual((a['current_cost'], a['budget_cost'], a['cost_edited']), (D('11.50'), D('12.00'), True))
         self.assertEqual((a['budget_price'], a['budget_amount'], a['edited']), (D('15.00'), D('4500.00'), False))
         self.assertEqual(rows['B1']['budget_cost'], D('2.00'))
-        self.assertContains(self.client.get(PAGE), 'data-total="14.00" data-items="2" data-missing="0"')  # 12 + 2
+        b = rows['B1']
+        total = a['purchase_amount'] + b['purchase_amount']
+        self.assertEqual((a['purchase_amount'], b['purchase_amount']), (D('3600.00'), b['avg_qty'] * 2))
+        self.assertContains(self.client.get(PAGE), f'data-total="{total:,.2f}" data-items="2" data-missing="0"')
         self.assertFalse(ItemAveragePrice.objects.exists())
         self.assertEqual(Items.objects.get(item_code='A1').item_cost, 11.5)
         self.client.post(SAVE_COST, {'item': 'A1', 'cost': ''})
@@ -253,9 +258,13 @@ class ItemAverageSalesTests(TestCase):
         self.assertIn('(edited)', ws['C2'].number_format)
         self.assertEqual([c.value for c in ws[ws.max_row]], ['Total', None, None])
         info = ' '.join(str(r[1]) for r in ws.parent['Filter'].iter_rows(values_only=True))
-        self.assertIn('Total Purchase Amount 2027 (sum of Purchase Cost 2027): 12.00', info)
+        self.assertIn('Total Purchase Amount 2027 (sum of Total Purchase Cost 2027): 3,600.00', info)
+        ws = self.sheet(col=['avg_qty', 'budget_cost', 'purchase_amount'], totals='1')
+        self.assertEqual(ws['D1'].value, 'Total Purchase Cost 2027')
+        self.assertEqual([c.value for c in ws[2]], ['A1', 300, 12, 3600])
+        self.assertEqual(ws.cell(row=ws.max_row, column=4).value, 3600)
         text = ' '.join(self.pdf_text(totals='1').split())
-        for part in ('11.50', '12.00', 'sum of Purchase Cost 2027): 12.00'):
+        for part in ('11.50', '12.00', '3,600.00', 'sum of Total Purchase Cost 2027): 3,600.00'):
             self.assertIn(part, text)
 
     def test_costs_are_for_admins_only(self):
@@ -263,9 +272,10 @@ class ItemAverageSalesTests(TestCase):
         self.login('kader', 'Salesman')
         resp = self.client.get(PAGE)
         self.assertNotIn('current_cost', resp.context['rows'][0])
-        for hidden in ('11.57', 'Purchase Cost', 'Current<br>Cost', 'id="purchase-total"', 'value="budget_cost"'):
+        for hidden in ('11.57', 'Purchase Cost', 'Current<br>Cost', 'id="purchase-total"', 'value="budget_cost"',
+                       'value="purchase_amount"', '3,471.00'):
             self.assertNotContains(resp, hidden)
-        for params in ({}, {'col': ['current_cost', 'budget_cost'], 'totals': '1'}):
+        for params in ({}, {'col': ['current_cost', 'budget_cost', 'purchase_amount'], 'totals': '1'}):
             ws = self.sheet(**params)
             cells = [str(c.value) for s in ws.parent for row in s.iter_rows() for c in row]
             self.assertFalse([v for v in cells if '11.57' in v or 'Purchase' in v or 'Current Cost' in v])
@@ -298,7 +308,8 @@ class ItemAverageSalesTests(TestCase):
         self.assertContains(resp, 'id="qty-total" data-total="1,003.33"')
         self.assertContains(resp, 'id="amount-total" data-total="12,339.99"')
         self.assertContains(resp, 'data-default="300.00" value="1000.00"')
-        self.assertContains(resp, 'data-total="11.50" data-items="2"')          # purchase total: costs only
+        self.assertEqual(a['purchase_amount'], D('11500.00'))                    # the typed qty x cost
+        self.assertContains(resp, 'data-total="11,500.00" data-items="2"')
         ws = self.sheet(col=['avg_qty', 'amount', 'budget_amount'], totals='1')
         self.assertEqual([c.value for c in ws[2]], ['A1', 1000, 12330, 15000])
         self.assertIn('(edited)', ws['B2'].number_format)

@@ -32,7 +32,8 @@ Purchase cost, for admins only (screen and downloads):
   * Current Cost = the cost in the Item Master (Items.item_cost) today; blank when it is not above 0.
     Store and salesman filters do not change it.
   * Purchase Cost 2027 = the cost an admin typed (ItemAverageCost), else the Current Cost.
-  * Total Purchase Amount 2027 = the Purchase Cost 2027 column added up (no quantity involved).
+  * Total Purchase Cost 2027 = Avg Qty x Purchase Cost 2027, per item (blank without a purchase cost).
+  * Total Purchase Amount 2027 = the Total Purchase Cost 2027 column added up.
 """
 import calendar
 from datetime import date
@@ -62,8 +63,8 @@ CENT = Decimal('0.01')
 TITLE = 'Item Average Sales'
 # the figure columns of the table / exports, in order
 NUMBER_KEYS = tuple(f'{kind}{year}' for year in YEARS for kind in ('qty', 'price')) + (
-    'avg_qty', 'avg_price', 'amount', 'current_cost', 'budget_cost', 'budget_price', 'budget_amount')
-COST_KEYS = ('current_cost', 'budget_cost')          # admins only
+    'avg_qty', 'avg_price', 'amount', 'current_cost', 'budget_cost', 'purchase_amount', 'budget_price', 'budget_amount')
+COST_KEYS = ('current_cost', 'budget_cost', 'purchase_amount')          # admins only
 
 
 def _round(v):
@@ -191,9 +192,16 @@ def add_costs(rows):
         it['budget_cost'] = saved[it['item_code']] if it['cost_edited'] else it['current_cost']
 
 
+def add_purchase_amounts(rows):
+    """Total Purchase Cost of the budget year = Avg Qty x Purchase Cost, for rows that went through add_costs."""
+    for it in rows:
+        cost = it['budget_cost']
+        it['purchase_amount'] = None if cost is None else _round(it['avg_qty'] * cost)
+
+
 def _purchase_total(rows):
-    """(sum of the Purchase Cost column of the budget year, or None when no item has one; items without)."""
-    values = [it['budget_cost'] for it in rows if it['budget_cost'] is not None]
+    """(sum of the Total Purchase Cost column, or None when no item has one; number of items without)."""
+    values = [it['purchase_amount'] for it in rows if it['purchase_amount'] is not None]
     return (sum(values, ZERO) if values else None), len(rows) - len(values)
 
 
@@ -250,6 +258,9 @@ def _cells(it, show_cost=False):
         cells.append({'text': _money(it['current_cost']), 'neg': False, 'cls': 'group'})
         cells.append({'text': _money(it['budget_cost']), 'neg': False, 'cls': 'budget', 'edit': 'cost',
                       'month': 'edited' if it['cost_edited'] else ''})
+        purchase = it['purchase_amount']
+        cells.append({'text': _money(purchase), 'neg': purchase is not None and purchase < 0,
+                      'cls': 'budget amt purchase-amt'})
     budget = it['budget_amount']
     cells.append({'text': _money(it['budget_price']), 'neg': False, 'cls': 'group budget', 'edit': 'price',
                   'month': 'edited' if it['edited'] else ''})
@@ -265,7 +276,8 @@ def _labels():
         labels[f'price{year}'] = f'Last Month Price {_year_label(year)}'
     labels.update(avg_qty='Avg Qty (3 yrs)', avg_price='Avg Selling Price (3 yrs)', amount='Selling Amount',
                   current_cost='Current Cost',
-                  budget_cost=f'Purchase Cost {BUDGET_YEAR}', budget_price=f'Avg Selling Price {BUDGET_YEAR}',
+                  budget_cost=f'Purchase Cost {BUDGET_YEAR}', purchase_amount=f'Total Purchase Cost {BUDGET_YEAR}',
+                  budget_price=f'Avg Selling Price {BUDGET_YEAR}',
                   budget_amount=f'Budget Amount {BUDGET_YEAR}')
     return labels
 
@@ -295,6 +307,8 @@ def _total_values(rows):
     totals = _totals(rows)
     values = {f'qty{year}': qty for year, qty in zip(YEARS, totals['qty'])}
     values.update({k: totals[k] for k in ('avg_qty', 'amount', 'budget_amount')})
+    if rows and 'purchase_amount' in rows[0]:          # admins only
+        values['purchase_amount'] = _purchase_total(rows)[0]
     return values, totals['unpriced']
 
 
@@ -304,7 +318,7 @@ def _unpriced_note(unpriced):
 
 def _purchase_note(rows):
     total, uncosted = _purchase_total(rows)
-    return (f'Total Purchase Amount {BUDGET_YEAR} (sum of Purchase Cost {BUDGET_YEAR}): {_money(total) or "-"}. '
+    return (f'Total Purchase Amount {BUDGET_YEAR} (sum of Total Purchase Cost {BUDGET_YEAR}): {_money(total) or "-"}. '
             f'Items without a {BUDGET_YEAR} purchase cost: {uncosted}')
 
 
@@ -326,6 +340,7 @@ def item_average_sales(request):
     show_cost = can_edit_budget(request.user)      # purchase costs are for admins only
     if show_cost:
         add_costs(rows)
+        add_purchase_amounts(rows)
 
     export = request.GET.get('export', '').strip().lower()
     if export in ('xlsx', 'pdf'):
@@ -504,6 +519,7 @@ def _xlsx_response(rows, filter_lines, fields, with_totals):
         for key in ('avg_qty', 'avg_price', 'amount', 'budget_price', 'budget_amount'):
             put_number(n, key, it[key])
         put_number(n, 'current_cost', it.get('current_cost'))
+        put_number(n, 'purchase_amount', it.get('purchase_amount'))
         if 'budget_cost' in column_of:
             put_number(n, 'budget_cost', it['budget_cost'])
             if it['cost_edited']:
@@ -512,7 +528,7 @@ def _xlsx_response(rows, filter_lines, fields, with_totals):
             put_format(n, 'budget_price', '#,##0.00 "(edited)"')
         if it['qty_edited']:
             put_format(n, 'avg_qty', '#,##0.00 "(edited)"')
-        for key in ('amount', 'budget_amount'):
+        for key in ('amount', 'purchase_amount', 'budget_amount'):
             put_bold(n, key)
 
     widths = {'description': 46, 'brand': 22}
@@ -553,8 +569,9 @@ def _xlsx_response(rows, filter_lines, fields, with_totals):
     if set(COST_KEYS) & set(fields):
         info.append(['Cost rules', 'Current Cost = the Item Master cost at the time of export. '
                                    f'Purchase Cost {BUDGET_YEAR} = that cost unless an admin typed one '
-                                   '(marked edited).'])
-    if with_totals and 'budget_cost' in column_of:
+                                   f'(marked edited). Total Purchase Cost {BUDGET_YEAR} = Avg Qty x Purchase Cost '
+                                   f'{BUDGET_YEAR}.'])
+    if with_totals and {'budget_cost', 'purchase_amount'} & set(fields):
         info.append(['Note', _purchase_note(rows)])
     info.column_dimensions['A'].width = 14
     info.column_dimensions['B'].width = 90
@@ -615,10 +632,11 @@ def _pdf_response(rows, filter_lines, fields, with_totals):
 
     page = landscape(A4)
     usable = page[0] - 16 * mm
-    width_of = dict(avg_qty=16, avg_price=18, amount=22, current_cost=17, budget_cost=17, budget_price=20,
-                    budget_amount=22)                          # mm; the year columns are 15
+    width_of = dict(avg_qty=16, avg_price=18, amount=22, current_cost=17, budget_cost=17, purchase_amount=22,
+                    budget_price=20, budget_amount=22)                          # mm; the year columns are 15
     number_widths = [width_of.get(key, 15) * mm for key in available]
-    item_width = usable - 20 * mm - sum(number_widths)     # what is left when every field is shown
+    # what is left when every field is shown, never so narrow that the item is unreadable (all then shrink a little)
+    item_width = max(usable - 20 * mm - sum(number_widths), 34 * mm)
     if 'description' not in fields:
         item_width = 30 * mm
     widths = [item_width] + ([20 * mm] if show_brand else []) + [number_widths[i] for i in numbers]
@@ -649,7 +667,7 @@ def _pdf_response(rows, filter_lines, fields, with_totals):
     doc = SimpleDocTemplate(buf, pagesize=page, leftMargin=8 * mm, rightMargin=8 * mm, topMargin=8 * mm,
                             bottomMargin=11 * mm, title=TITLE)
     notes = [Paragraph(_unpriced_note(unpriced), cell)] if with_totals and 'budget_amount' in fields else []
-    if with_totals and 'budget_cost' in fields:
+    if with_totals and {'budget_cost', 'purchase_amount'} & set(fields):
         notes.append(Paragraph(_purchase_note(rows), cell))
     doc.build([Paragraph(TITLE, title),
                Paragraph('Selling Amount = 3-year average sold qty x average of the yearly last month prices. '

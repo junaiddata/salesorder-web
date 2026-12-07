@@ -42,7 +42,7 @@
     .options-action-btn.danger { color: #b91c1c; }
     .table-wrap { overflow: auto; max-height: calc(100vh - 200px); }
     table { width: 100%; border-collapse: collapse; min-width: 1460px; }
-    table.with-cost { min-width: 1700px; }
+    table.with-cost { min-width: 1820px; }
     thead th { position: sticky; top: 0; z-index: 2; padding: 10px 8px; font-size: 0.8rem; font-weight: 700; background: var(--bg); border-bottom: 1px solid var(--border); text-align: right; vertical-align: bottom; }
     thead th.left { text-align: left; }
     tbody td { padding: 7px 8px; font-size: 0.8rem; border-bottom: 1px solid var(--border-light); text-align: right; font-variant-numeric: tabular-nums; white-space: nowrap; }
@@ -180,7 +180,8 @@
               <th>Avg Selling Price<br>(3 yrs)</th>
               <th>Selling Amount</th>
               {% if show_cost %}<th class="group">Current<br>Cost</th>
-              <th>Purchase Cost<br>{{ budget_year }}</th>{% endif %}
+              <th>Purchase Cost<br>{{ budget_year }}</th>
+              <th>Total Purchase Cost<br>{{ budget_year }}</th>{% endif %}
               <th class="group">Avg Selling Price<br>{{ budget_year }}</th>
               <th>Budget Amount<br>{{ budget_year }}</th>
             </tr>
@@ -315,11 +316,11 @@
   <script>
     // ---- Budget price: work out the amount while typing, save when the box changes ----
     (function () {
-      // the kinds of box: avg qty, the selling price (with its row amount) and the purchase cost
+      // the kinds of box: avg qty, the selling price and the purchase cost (the last two have a row amount = qty x value)
       var KINDS = {
-        qty: {url: "{% url 'item_average_sales_qty' %}", rowAmount: false, reset: 'Back to 3-year average'},
-        price: {url: "{% url 'item_average_sales_price' %}", total: 'budget-total', missing: 'budget-unpriced', rowAmount: true, reset: 'Back to last month price'},
-        cost: {url: "{% url 'item_average_sales_cost' %}", total: 'purchase-total', missing: null, rowAmount: false, reset: 'Back to current cost'}
+        qty: {url: "{% url 'item_average_sales_qty' %}", rowAmount: null, reset: 'Back to 3-year average'},
+        price: {url: "{% url 'item_average_sales_price' %}", total: 'budget-total', missing: 'budget-unpriced', rowAmount: '.budget-amt', reset: 'Back to last month price'},
+        cost: {url: "{% url 'item_average_sales_cost' %}", total: 'purchase-total', missing: null, rowAmount: '.purchase-amt', reset: 'Back to current cost'}
       };
       var token = document.querySelector('input[name="csrfmiddlewaretoken"]').value;
       // "1,234.5" -> 123450 (whole cents, so the amount is exact); null when it is not a usable number
@@ -361,7 +362,7 @@
         };
       }
       var totals = {price: runningTotal(KINDS.price), cost: runningTotal(KINDS.cost)};
-      // a saved Avg Qty moves its row's two amounts and the Avg Qty, Selling Amount and Budget Amount totals
+      // a saved Avg Qty moves its row's amounts and the Avg Qty, Selling, Purchase and Budget Amount totals
       function moveBox(id, before, after, trim) {
         var box = document.getElementById(id);
         if (before === null || after === null) return;               // no selling price: not part of the amount
@@ -380,18 +381,19 @@
           cell.textContent = amount;
           cell.classList.toggle('neg', amount.charAt(0) === '-');
         }
-        var priceBox = row.querySelector('.price-input[data-kind="price"]');
-        priceBox.setAttribute('data-qty', after);
-        priceBox.requantify();
+        ['price', 'cost'].forEach(function (name) {
+          var other = row.querySelector('.price-input[data-kind="' + name + '"]');
+          other.setAttribute('data-qty', after);
+          other.requantify();
+        });
       }
       document.querySelectorAll('.price-input').forEach(function (input) {
         var name = input.getAttribute('data-kind'), kind = KINDS[name], moveTotal = totals[name];
         var status = input.nextElementSibling;
-        var cell = kind.rowAmount ? input.closest('tr').querySelector('.budget-amt') : null;
+        var cell = kind.rowAmount ? input.closest('tr').querySelector(kind.rowAmount) : null;
         var queue = Promise.resolve();   // saves of one box run in the order they were typed
         var latest = 0;
-        // what a row adds to its total: qty x price for the budget, the cost itself for the purchase total
-        function qty() { return kind.rowAmount ? input.getAttribute('data-qty') : '1'; }
+        function qty() { return input.getAttribute('data-qty'); }     // a row adds qty x value to its total
         var stored = input.defaultValue || input.getAttribute('data-default');      // the value the server has
         var counted = name === 'qty' ? null : amountText(qty(), stored);
         function recount() {

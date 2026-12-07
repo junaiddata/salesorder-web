@@ -17,6 +17,10 @@ Kept apart from the Sales Amount / Unit Price code. Budget saving is in item_mon
     Admins also get Current Cost and Purchase Cost 2027 there: the figures and the saved costs of the Item
     Average Sales page, view only here (a cost is changed on that page). Their PDF is A3, A4 cannot hold the
     two extra columns.
+  * Excel / PDF of the 2027 tab can be limited to some fields (?col=..., Item Code is always there) and can end
+    with a totals row (?totals=1): months and quantities, not unit costs. The totals cover every matching item,
+    also those a PDF without a brand filter does not list. Without these parameters every field is exported and
+    there is no totals row. The Sold Qty tab always exports everything.
 """
 import json
 from decimal import Decimal
@@ -152,6 +156,56 @@ def build_rows(f):
     return rows
 
 
+MONTH_KEYS = tuple(f'm{n}' for n in range(1, 13))
+COST_FIELDS = ('current_cost', 'budget_cost')
+
+
+def _all_fields(plan, show_cost):
+    """The fields of the exports after Item Code, in table order."""
+    return (('description', 'brand') + MONTH_KEYS + ('total', 'avg_qty') + (('variance',) if plan else ())
+            + (COST_FIELDS if show_cost else ()) + ('budget',))
+
+
+def _export_fields(wanted, plan, show_cost):
+    """The chosen fields in table order. Nothing (or nothing known) asked for means all the user may see."""
+    allowed = _all_fields(plan, show_cost)
+    wanted = set(wanted) & set(allowed)
+    return tuple(k for k in allowed if not wanted or k in wanted)
+
+
+def _labels():
+    """{field: heading} of the Excel file and of the popup."""
+    labels = dict(zip(MONTH_KEYS, MONTHS))
+    labels.update(description='Description', brand='Brand', total='Total Qty', avg_qty=AVG_LABEL,
+                  variance='Variance', budget=BUDGET_LABEL)
+    labels.update(zip(COST_FIELDS, COST_LABELS))
+    return labels
+
+
+def _field_groups(show_cost):
+    """The check boxes of the download popup: (group, [(key, label)], is the months group)."""
+    labels = _labels()
+
+    def group(name, keys):
+        return name, [(k, labels[k]) for k in keys], keys == MONTH_KEYS
+
+    groups = [group('Item details', ('description', 'brand')), group('Months', MONTH_KEYS),
+              group('Quantities', ('total', 'avg_qty', 'variance'))]
+    if show_cost:
+        groups.append(group('Purchase cost', COST_FIELDS))
+    return groups + [group('Budget', ('budget',))]
+
+
+def total_values(rows):
+    """{field: total} of the quantity columns, of rows that went through add_variance. Unit costs are not added up."""
+    values = {key: sum((r['m'][i] for r in rows), ZERO) for i, key in enumerate(MONTH_KEYS)}
+    values['total'] = sum((r['total'] for r in rows), ZERO)
+    for key in ('avg_qty', 'variance', 'budget'):
+        found = [r[key] for r in rows if r[key] is not None]
+        values[key] = sum(found) if found else None
+    return values
+
+
 def qty_view(request, f, page_size, export, plan=False):
     """The Sold Qty tab of item_monthly_sales, or the 2027 tab when plan (screen, Excel and PDF)."""
     rows = build_rows(f)
@@ -166,12 +220,16 @@ def qty_view(request, f, page_size, export, plan=False):
             ('Salesman', ', '.join(f['salesman_filter']) or 'All'),
             ('Search', f['q'] or '-'),
         ]
+        wanted = request.GET.getlist('col') if plan else []     # choosing fields is for the 2027 tab only
+        with_totals = plan and request.GET.get('totals') == '1'
         if export == 'xlsx':
             add_average_qty(request, rows)
             add_variance(rows)
             if show_cost:
                 add_cost_columns(rows)
-            return xlsx_response(rows, year, filter_lines, plan, show_cost)
+            totals = total_values(rows) if with_totals and rows else None
+            return xlsx_response(rows, year, filter_lines, plan, show_cost, wanted, totals)
+        matching = rows
         if not f['brand_filter']:
             rows = [r for r in rows if r['sold'] or r['budget'] is not None]
             filter_lines.append(('Items listed', 'with sales or a budget (select a brand to list all its items)'))
@@ -180,11 +238,16 @@ def qty_view(request, f, page_size, export, plan=False):
                 f'{len(rows)} items are too many for one PDF (max {PDF_ROW_LIMIT}). '
                 'Filter by brand first, or download the Excel file instead.',
                 status=400, content_type='text/plain')
-        add_average_qty(request, rows)
-        add_variance(rows)
+        counted = matching if with_totals else rows
+        add_average_qty(request, counted)
+        add_variance(counted)
         if show_cost:
             add_cost_columns(rows)
-        return pdf_response(rows, year, filter_lines, plan, show_cost)
+        totals = total_values(matching) if with_totals and rows else None
+        if totals and len(matching) > len(rows) and any(r['avg_qty'] and not (r['sold'] or r['budget'] is not None)
+                                                        for r in matching):
+            filter_lines.append(('Totals', 'include items not listed (no sales in this year and no budget)'))
+        return pdf_response(rows, year, filter_lines, plan, show_cost, wanted, totals)
 
     paginator = Paginator(rows, page_size)
     page_obj = paginator.get_page(request.GET.get('page'))
@@ -208,7 +271,8 @@ def qty_view(request, f, page_size, export, plan=False):
         })
 
     params = request.GET.copy()
-    params.pop('page', None)
+    for key in ('page', 'col', 'totals'):
+        params.pop(key, None)
     params_noview = params.copy()
     params_noview.pop('view', None)
     params_noview.pop('export', None)
@@ -225,23 +289,26 @@ def qty_view(request, f, page_size, export, plan=False):
         'filters': {'q': f['q'], 'brand_filter': f['brand_filter'], 'salesman_filter': f['salesman_filter'],
                     'store': f['store'], 'page_size': page_size},
         'budget_label': BUDGET_LABEL, 'budget_field': 'qty', 'avg_label': AVG_LABEL,
+        'export_groups': _field_groups(show_cost) if plan else [],
         'can_edit_budget': can_edit_budget(request.user),
     })
 
 
 # ---------------------------------------------------------------- Excel / PDF
 
-def xlsx_response(rows, year, filter_lines, plan=False, show_cost=False):
+def xlsx_response(rows, year, filter_lines, plan=False, show_cost=False, wanted=(), totals=None):
     from openpyxl import Workbook
     from openpyxl.styles import Alignment, Font, PatternFill
+    from openpyxl.utils import get_column_letter
 
     wb = Workbook()
     ws = wb.active
     ws.title = 'Item Monthly Sales'
-    head = (['Item Code', 'Description', 'Brand'] + MONTHS + ['Total Qty', AVG_LABEL]
-            + (['Variance'] if plan else []) + (COST_LABELS if show_cost else []) + [BUDGET_LABEL])
-    budget_column = len(head)
-    ws.append(head)
+    fields = _export_fields(wanted, plan, show_cost)
+    keys = ('item_code',) + fields
+    column_of = {key: n for n, key in enumerate(keys, start=1)}
+    labels = _labels()
+    ws.append(['Item Code'] + [labels[k] for k in fields])
     for c in ws[1]:
         c.font = Font(bold=True, color='FFFFFF')
         c.fill = PatternFill('solid', fgColor='2C5530')
@@ -251,45 +318,55 @@ def xlsx_response(rows, year, filter_lines, plan=False, show_cost=False):
         cell.value = str(value)
         cell.data_type = 's'   # always text: a value starting with = + - @ must never run as a formula
 
-    def put_qty(cell, v):
+    def put_qty(row, key, v):
+        """Writes a quantity when the field was chosen; returns the cell, else None."""
+        if key not in column_of or v is None:
+            return None
+        cell = ws.cell(row=row, column=column_of[key])
         whole = v == int(v)
         cell.value = int(v) if whole else float(v)
         cell.number_format = '#,##0;[Red]-#,##0' if whole else '#,##0.00;[Red]-#,##0.00'
+        return cell
 
     # row numbers are counted here: ws.max_row is slow to ask for on every one of thousands of items
     for n, r in enumerate(rows, start=2):
-        put_text(ws.cell(row=n, column=1), r['item_code'])
-        put_text(ws.cell(row=n, column=2), r['description'])
-        ws.cell(row=n, column=2).alignment = Alignment(wrap_text=True, vertical='top')
-        put_text(ws.cell(row=n, column=3), r['brand'])
-        for i, v in enumerate(r['m']):
-            if v:
-                put_qty(ws.cell(row=n, column=4 + i), v)
-        if r['sold']:
-            put_qty(ws.cell(row=n, column=16), r['total'])
-            ws.cell(row=n, column=16).font = Font(bold=True)
-        if r['avg_qty'] is not None:
-            put_qty(ws.cell(row=n, column=17), r['avg_qty'])
-            if r['avg_edited']:
-                ws.cell(row=n, column=17).number_format = '#,##0.00 "(edited)"'
-        if plan and r['variance'] is not None:
-            put_qty(ws.cell(row=n, column=18), r['variance'])
-        if show_cost:
-            for column, key in ((19, 'current_cost'), (20, 'budget_cost')):
-                if r[key] is not None:
-                    cost = ws.cell(row=n, column=column, value=float(r[key]))
-                    cost.number_format = '#,##0.00 "(edited)"' if key == 'budget_cost' and r['cost_edited'] else '#,##0.00'
-        if r['budget'] is not None:
-            put_qty(ws.cell(row=n, column=budget_column), r['budget'])
+        for key in ('item_code', 'description', 'brand'):
+            if key in column_of:
+                put_text(ws.cell(row=n, column=column_of[key]), r[key])
+        if 'description' in column_of:
+            ws.cell(row=n, column=column_of['description']).alignment = Alignment(wrap_text=True, vertical='top')
+        for key, v in zip(MONTH_KEYS, r['m']):
+            put_qty(n, key, v or None)
+        total = put_qty(n, 'total', r['total'] if r['sold'] else None)
+        if total:
+            total.font = Font(bold=True)
+        average = put_qty(n, 'avg_qty', r['avg_qty'])
+        if average and r['avg_edited']:
+            average.number_format = '#,##0.00 "(edited)"'
+        if plan:
+            put_qty(n, 'variance', r['variance'])
+        for key in COST_FIELDS:
+            if key in column_of and r[key] is not None:
+                cost = ws.cell(row=n, column=column_of[key], value=float(r[key]))
+                cost.number_format = '#,##0.00 "(edited)"' if key == 'budget_cost' and r['cost_edited'] else '#,##0.00'
+        put_qty(n, 'budget', r['budget'])
 
-    for letter, width in (('A', 14), ('B', 46), ('C', 22), ('P', 14), ('Q', 17), ('R', 14 if plan else 24)) + (
-            (('S', 16), ('T', 19), ('U', 24)) if show_cost else (('S', 24),) if plan else ()):
-        ws.column_dimensions[letter].width = width
-    for i in range(12):
-        ws.column_dimensions[ws.cell(row=1, column=4 + i).column_letter].width = 11
+    widths = {'item_code': 14, 'description': 46, 'brand': 22, 'total': 14, 'avg_qty': 17, 'variance': 14,
+              'current_cost': 16, 'budget_cost': 19, 'budget': 24}
+    for column, key in enumerate(keys, start=1):
+        ws.column_dimensions[get_column_letter(column)].width = widths.get(key, 11)      # 11: the months
     ws.row_dimensions[1].height = 24
-    ws.freeze_panes = 'D2'
+    ws.freeze_panes = f'{get_column_letter(1 + sum(1 for k in keys if k in ("item_code", "description", "brand")))}2'
     ws.auto_filter.ref = ws.dimensions
+
+    if totals:
+        ws.auto_filter.ref = f'A1:{get_column_letter(len(keys))}{len(rows) + 1}'
+        n = len(rows) + 3          # one empty row keeps the totals out of sorting and filtering
+        put_text(ws.cell(row=n, column=1), 'Total')
+        for key, value in totals.items():
+            put_qty(n, key, value)
+        for column in range(1, len(keys) + 1):
+            ws.cell(row=n, column=column).font = Font(bold=True)
 
     info = wb.create_sheet('Filter')
     info.append(['Report', 'Item Monthly Sales (sold quantity: invoices less returns)'])
@@ -297,12 +374,14 @@ def xlsx_response(rows, year, filter_lines, plan=False, show_cost=False):
     info.append(['Exported', timezone.localtime().strftime('%d %b %Y %H:%M')])
     for label, value in filter_lines:
         info.append([label, value])
-    info.append(['Budget', f'{BUDGET_LABEL} is a quantity for the whole company (salesman / store filters do not change it)'])
-    info.append([AVG_LABEL, 'Sold qty of the three years of Item Average Sales / 3, whatever year is exported, or the '
-                            'quantity typed on that page (marked edited)'])
-    if plan:
+    if 'budget' in column_of:
+        info.append(['Budget', f'{BUDGET_LABEL} is a quantity for the whole company (salesman / store filters do not change it)'])
+    if 'avg_qty' in column_of:
+        info.append([AVG_LABEL, 'Sold qty of the three years of Item Average Sales / 3, whatever year is exported, or the '
+                                'quantity typed on that page (marked edited)'])
+    if 'variance' in column_of:
         info.append(['Variance', f'{AVG_LABEL} - Total Qty'])
-    if show_cost:
+    if set(COST_FIELDS) & set(column_of):
         info.append(['Costs', f'Current Cost = the Item Master cost at the time of export. {COST_LABELS[1]} = '
                               'that cost unless an admin typed one (marked edited).'])
     info.append(['Items', len(rows)])
@@ -314,9 +393,30 @@ def xlsx_response(rows, year, filter_lines, plan=False, show_cost=False):
     return _download(buf, 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet', year, 'xlsx', plan)
 
 
-def pdf_response(rows, year, filter_lines, plan=False, show_cost=False):
-    from reportlab.lib import colors
+def _pdf_layout(fields, plan, show_cost):
+    """(page size, column widths) for Item followed by the chosen fields."""
     from reportlab.lib.pagesizes import A3, A4, landscape
+    from reportlab.lib.units import mm
+
+    complete = fields == _all_fields(plan, show_cost)
+    page = landscape(A3 if complete and show_cost else A4)
+    width_of = dict(brand=21, total=16, avg_qty=16, variance=16, current_cost=20, budget_cost=22, budget=20)
+    month = 16 if complete and show_cost else 13 if plan else 13.5
+    others = [width_of.get(key, month) * mm for key in fields if key != 'description']
+    if complete:      # every field: the item takes what is left
+        return page, [page[0] - 16 * mm - sum(others)] + others
+    # chosen fields: A4 when they fit, else A3; spare room widens every column
+    item_min, item_wanted = (34 * mm, 55 * mm) if 'description' in fields else (24 * mm, 30 * mm)
+    if item_min + sum(others) > page[0] - 16 * mm:
+        page = landscape(A3)
+    usable = page[0] - 16 * mm
+    widths = [max(item_min, min(item_wanted, usable - sum(others)))] + others
+    scale = min(usable / sum(widths), 1.8)
+    return page, [w * scale for w in widths]
+
+
+def pdf_response(rows, year, filter_lines, plan=False, show_cost=False, wanted=(), totals=None):
+    from reportlab.lib import colors
     from reportlab.lib.styles import ParagraphStyle, getSampleStyleSheet
     from reportlab.lib.units import mm
     from reportlab.platypus import Paragraph, SimpleDocTemplate, Spacer, Table, TableStyle
@@ -334,40 +434,52 @@ def pdf_response(rows, year, filter_lines, plan=False, show_cost=False):
             return '-'
         return f'<font color="#b91c1c">{_qty_text(v)}</font>' if v < 0 else _qty_text(v)
 
-    head = (['Item', 'Brand'] + MONTHS + ['Total Qty', 'Avg Qty<br/>(3 yrs)'] + (['Variance'] if plan else [])
-            + (['Current<br/>Cost', f'Purchase<br/>Cost {BUDGET_YEAR}'] if show_cost else [])
-            + [f'Proposed<br/>Budget Qty {BUDGET_YEAR}'])
-    data = [[Paragraph(h, hcell if i < 2 else hcell_r) for i, h in enumerate(head)]]
+    fields = _export_fields(wanted, plan, show_cost)
+    columns = tuple(k for k in fields if k != 'description')      # the description sits under the item code
+    heads = dict(zip(MONTH_KEYS, MONTHS))
+    heads.update(brand='Brand', total='Total Qty', avg_qty='Avg Qty<br/>(3 yrs)', variance='Variance',
+                 current_cost='Current<br/>Cost', budget_cost=f'Purchase<br/>Cost {BUDGET_YEAR}',
+                 budget=f'Proposed<br/>Budget Qty {BUDGET_YEAR}')
+    head = ['Item'] + [heads[k] for k in columns]
+    data = [[Paragraph(h, hcell if h in ('Item', 'Brand') else hcell_r) for h in head]]
+
+    def value_of(r, key):
+        if key == 'brand':
+            return Paragraph(escape(r['brand'] or '-'), brand_style)
+        if key in MONTH_KEYS:
+            text = qty(r['m'][MONTH_KEYS.index(key)])
+        elif key == 'total':
+            text = f"<b>{_qty_text(r['total']) if r['sold'] else '-'}</b>"
+        elif key == 'avg_qty':
+            text = '-' if r['avg_qty'] is None else qty(r['avg_qty']) if r['avg_qty'] else '0'
+            text += '<br/>(edited)' if r['avg_edited'] else ''
+        elif key == 'variance':
+            text = '-' if r['variance'] is None else qty(r['variance']) if r['variance'] else '0'
+        elif key in COST_FIELDS:
+            text = _cost_text(r[key]) or '-'
+        else:
+            text = '-' if r['budget'] is None else _qty_text(r['budget'])
+        return Paragraph(text, num)
+
     for r in rows:
         item = f"<b>{escape(r['item_code'])}</b>"
-        if r['description']:
+        if r['description'] and 'description' in fields:
             item += f"<br/>{escape(r['description'])}"
-        line = [Paragraph(item, cell), Paragraph(escape(r['brand'] or '-'), brand_style)]
-        line += [Paragraph(qty(v), num) for v in r['m']]
-        line.append(Paragraph(f"<b>{_qty_text(r['total']) if r['sold'] else '-'}</b>", num))
-        average = '-' if r['avg_qty'] is None else qty(r['avg_qty']) if r['avg_qty'] else '0'
-        line.append(Paragraph(average + ('<br/>(edited)' if r['avg_edited'] else ''), num))
-        if plan:
-            line.append(Paragraph('-' if r['variance'] is None else qty(r['variance']) if r['variance'] else '0', num))
-        if show_cost:
-            line += [Paragraph(_cost_text(r[key]) or '-', num) for key in ('current_cost', 'budget_cost')]
-        line.append(Paragraph('-' if r['budget'] is None else _qty_text(r['budget']), num))
-        data.append(line)
+        data.append([Paragraph(item, cell)] + [value_of(r, key) for key in columns])
     if not rows:
         data.append([Paragraph('No items found for the selected filters.', cell)] + [''] * (len(head) - 1))
+    if totals:
+        bold = ParagraphStyle('mqtl', parent=cell, fontName='Helvetica-Bold')
+        bold_num = ParagraphStyle('mqtn', parent=num, fontName='Helvetica-Bold', fontSize=6)
+        line = [Paragraph('Total', bold)]
+        for key in columns:
+            value = totals.get(key)
+            text = '' if value is None else qty(value) if value else '0'
+            line.append(Paragraph(text, bold_num))
+        data.append(line)
 
-    page = landscape(A3 if show_cost else A4)
-    usable = page[0] - 16 * mm
-    month_w, brand_w, total_w, avg_w, budget_w = 13.5 * mm, 21 * mm, 16 * mm, 16 * mm, 20 * mm
-    extra_w = [16 * mm] if plan else []                     # Variance
-    if plan:
-        month_w = 13 * mm
-    if show_cost:
-        month_w = 16 * mm
-        extra_w += [20 * mm, 22 * mm]                       # the two costs
-    item_w = usable - (brand_w + 12 * month_w + total_w + avg_w + sum(extra_w) + budget_w)
-    table = Table(data, colWidths=[item_w, brand_w] + [month_w] * 12 + [total_w, avg_w] + extra_w + [budget_w],
-                  repeatRows=1)
+    page, widths = _pdf_layout(fields, plan, show_cost)
+    table = Table(data, colWidths=widths, repeatRows=1)
     table.setStyle(TableStyle([
         ('BACKGROUND', (0, 0), (-1, 0), colors.HexColor('#2C5530')),
         ('VALIGN', (0, 0), (-1, -1), 'MIDDLE'),
@@ -376,6 +488,8 @@ def pdf_response(rows, year, filter_lines, plan=False, show_cost=False):
         ('TOPPADDING', (0, 0), (-1, -1), 2.5), ('BOTTOMPADDING', (0, 0), (-1, -1), 2.5),
         ('LEFTPADDING', (0, 0), (-1, -1), 3), ('RIGHTPADDING', (0, 0), (-1, -1), 3),
     ]))
+    if totals:
+        table.setStyle(TableStyle([('BACKGROUND', (0, -1), (-1, -1), colors.HexColor('#EEF5EE'))]))
 
     def footer(canvas, doc):
         canvas.saveState()

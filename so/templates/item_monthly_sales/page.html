@@ -160,6 +160,13 @@
     .budget-status { display: block; min-height: 1em; font-size: 0.68rem; color: var(--text-secondary); white-space: normal; }
     .budget-status.ok { color: #15803d; }
     .budget-status.err { color: #b91c1c; font-weight: 700; }
+    .modal.fields { max-width: 460px; }
+    .modal.fields .modal-body { padding: 4px 6px 8px; }
+    .modal.fields .option-label { padding: 4px 12px; }
+    .field-group { padding: 8px 12px 0; font-size: 0.72rem; font-weight: 700; color: var(--text-secondary); text-transform: uppercase; }
+    .month-boxes { display: grid; grid-template-columns: repeat(4, 1fr); }
+    .modal-foot { display: flex; align-items: center; justify-content: flex-end; flex-wrap: wrap; gap: 8px; padding: 12px 18px; border-top: 1px solid var(--border); }
+    .modal-error { flex: 1; font-size: 0.78rem; font-weight: 700; color: #b91c1c; }
   </style>
 </head>
 <body>
@@ -237,8 +244,8 @@
           <button class="btn btn-primary" type="submit">Apply</button>
         </div>
         <div class="field" style="display:flex;gap:8px;">
-          <a class="btn btn-secondary" href="?{{ querystring }}{% if querystring %}&{% endif %}export=xlsx" title="Download all items matching the applied filters as Excel">Excel</a>
-          <a class="btn btn-secondary" href="?{{ querystring }}{% if querystring %}&{% endif %}export=pdf" title="Download all items matching the applied filters as PDF">PDF</a>
+          <a class="btn btn-secondary{% if plan %} export-link{% endif %}" data-format="Excel" href="?{{ querystring }}{% if querystring %}&{% endif %}export=xlsx" title="Download all items matching the applied filters as Excel">Excel</a>
+          <a class="btn btn-secondary{% if plan %} export-link{% endif %}" data-format="PDF" href="?{{ querystring }}{% if querystring %}&{% endif %}export=pdf" title="Download all items matching the applied filters as PDF">PDF</a>
         </div>
       </form>
     </div>
@@ -248,7 +255,7 @@
         <a href="?{{ qs_noview }}{% if qs_noview %}&{% endif %}view=amount" class="{% if view == 'amount' %}on{% endif %}">Sales Amount</a>
         <a href="?{{ qs_noview }}{% if qs_noview %}&{% endif %}view=price" class="{% if view == 'price' %}on{% endif %}">Average Unit Selling Price</a>
         <a href="?{{ qs_noview }}{% if qs_noview %}&{% endif %}view=qty" class="{% if view == 'qty' and not plan %}on{% endif %}">Sold Qty</a>
-        <a href="?{{ qs_noview }}{% if qs_noview %}&{% endif %}view=2027" class="{% if plan %}on{% endif %}">2027</a>
+        <a href="?{{ qs_noview }}{% if qs_noview %}&{% endif %}view=2027" class="{% if plan %}on{% endif %}">Proposed Qty for 2027</a>
       </div>
       {% if view == 'price' %}
       {# Latest | Average switch hidden for now - the unit-price view always shows the average #}
@@ -364,6 +371,30 @@
       </div>
     </div>
   </div>
+
+  {% if plan %}
+  <div class="modal-bg" id="export-modal">
+    <div class="modal fields" role="dialog" aria-modal="true" aria-labelledby="export-title">
+      <div class="modal-head"><h3 id="export-title">Download</h3>
+        <span><button type="button" class="options-action-btn" id="export-all">Select all</button>
+        <button type="button" class="options-action-btn danger" id="export-none">Clear all</button></span></div>
+      <div class="modal-body">
+        <p class="field-group">Item Code is always included</p>
+        {% for group, fields, months in export_groups %}<p class="field-group">{{ group }}</p>
+        {% if months %}<label class="option-label"><input type="checkbox" id="export-months" checked autocomplete="off"><span>All months</span></label><div class="month-boxes">{% endif %}
+        {% for key, label in fields %}<label class="option-label"><input type="checkbox" class="export-field{% if months %} export-month{% endif %}" value="{{ key }}" checked autocomplete="off"><span>{{ label }}</span></label>
+        {% endfor %}{% if months %}</div>{% endif %}{% endfor %}
+        <p class="field-group">Totals</p>
+        <label class="option-label"><input type="checkbox" id="export-totals" autocomplete="off"><span>Include totals row (quantities)</span></label>
+      </div>
+      <div class="modal-foot">
+        <span class="modal-error" id="export-error" role="alert"></span>
+        <button type="button" class="btn btn-secondary" id="export-cancel">Cancel</button>
+        <button type="button" class="btn btn-primary" id="export-go">Download</button>
+      </div>
+    </div>
+  </div>
+  {% endif %}
 
   <div class="modal-bg" id="chart-modal-bg">
     <div class="modal wide">
@@ -629,6 +660,57 @@
       document.addEventListener('keydown', function (e) { if (e.key === 'Escape') close(); });
     })();
   </script>
+  {% if plan %}
+  <script>
+    // ---- 2027 tab, Excel / PDF: choose the fields first ----
+    (function () {
+      var modal = document.getElementById('export-modal');
+      var boxes = Array.prototype.slice.call(modal.querySelectorAll('.export-field'));
+      var months = boxes.filter(function (b) { return b.classList.contains('export-month'); });
+      var allMonths = document.getElementById('export-months');
+      var error = document.getElementById('export-error');
+      var link = null;
+      function close() { modal.classList.remove('active'); if (link) link.focus(); }
+      function syncMonths() {
+        var ticked = months.filter(function (b) { return b.checked; }).length;
+        allMonths.checked = ticked === months.length;
+        allMonths.indeterminate = ticked > 0 && ticked < months.length;
+      }
+      function tick(on) { boxes.forEach(function (b) { b.checked = on; }); syncMonths(); error.textContent = ''; }
+      allMonths.addEventListener('change', function () {
+        months.forEach(function (b) { b.checked = allMonths.checked; });
+        error.textContent = '';
+      });
+      months.forEach(function (b) { b.addEventListener('change', syncMonths); });
+      document.querySelectorAll('.export-link').forEach(function (a) {
+        a.addEventListener('click', function (e) {
+          e.preventDefault();
+          link = a;
+          document.getElementById('export-title').textContent = 'Download ' + a.getAttribute('data-format');
+          error.textContent = '';
+          modal.classList.add('active');
+          document.getElementById('export-go').focus();
+        });
+      });
+      document.getElementById('export-all').addEventListener('click', function () { tick(true); });
+      document.getElementById('export-none').addEventListener('click', function () { tick(false); });
+      document.getElementById('export-cancel').addEventListener('click', close);
+      modal.addEventListener('click', function (e) { if (e.target === modal) close(); });
+      document.addEventListener('keydown', function (e) { if (e.key === 'Escape' && modal.classList.contains('active')) close(); });
+      document.getElementById('export-go').addEventListener('click', function () {
+        var picked = boxes.filter(function (b) { return b.checked; });
+        if (!picked.length) { error.textContent = 'Select at least one field.'; return; }
+        // a typed budget that is not saved yet would be missing from the file
+        if (document.querySelector('.budget-input[data-unsaved]')) { error.textContent = 'A budget is not saved yet. Check it shows Saved, then download.'; return; }
+        var url = link.getAttribute('href');
+        if (picked.length < boxes.length) picked.forEach(function (b) { url += '&col=' + encodeURIComponent(b.value); });
+        if (document.getElementById('export-totals').checked) url += '&totals=1';
+        close();
+        window.location.href = url;
+      });
+    })();
+  </script>
+  {% endif %}
   {% if can_edit_budget %}
   {% csrf_token %}
   <script>

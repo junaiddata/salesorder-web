@@ -191,7 +191,7 @@ class SoldQtyTests(TestCase):
             self.assertEqual((a['m'][1], a['total'], a['avg_qty'], a['budget']), (D(90), D(90), D('34.33'), 500))
         html = resp.content.decode()
         for part in ('<th>Feb</th>', '>Total Qty</th>', 'name="view" value="2027"', 'class="budget-input"',
-                     'class="on">2027</a>', '?view=2027">Clear'):
+                     'class="on">Proposed Qty for 2027</a>', '?view=2027">Clear'):
             self.assertIn(part, html)
         self.assertNotIn('name="year"', html)
         self.assertNotIn('class="on">Sold Qty</a>', html)
@@ -386,6 +386,73 @@ class SoldQtyTests(TestCase):
         for export in ('xlsx', 'pdf'):
             resp = self.client.get(PAGE, {'view': 'amount', 'export': export, 'q': 'nothing matches this'})
             self.assertEqual(resp.status_code, 200)
+
+    def plan_sheet(self, **params):
+        resp = self.client.get(PAGE, {'view': '2027', 'export': 'xlsx', **params})
+        self.assertEqual(resp.status_code, 200)
+        return load_workbook(io.BytesIO(resp.content)).worksheets[0]
+
+    def plan_pdf(self, **params):
+        from pypdf import PdfReader
+        resp = self.client.get(PAGE, {'view': '2027', 'export': 'pdf', **params})
+        self.assertEqual(resp.status_code, 200)
+        pages = PdfReader(io.BytesIO(resp.content)).pages
+        return ' '.join(' '.join(p.extract_text() for p in pages).split()), float(pages[0].mediabox.width)
+
+    def test_2027_downloads_can_be_limited_to_some_fields(self):
+        self.sale_2025()
+        self.save('A1', '500')
+        ws = self.plan_sheet(col=['budget', 'm2', 'brand'])                     # table order, not asked order
+        self.assertEqual([c.value for c in ws[1]], ['Item Code', 'Brand', 'Feb', 'Proposed Budget Qty 2027'])
+        self.assertEqual([c.value for c in ws[2]], ['A1', 'ACME', 90, 500])
+        self.assertEqual((ws.freeze_panes, ws.column_dimensions['C'].width), ('C2', 11))
+        self.assertEqual(self.plan_sheet(col=['nope']).max_column, self.plan_sheet().max_column)
+        self.assertEqual(self.plan_sheet(col=['current_cost']).max_column, 2)        # admin: item code + cost
+        text, width = self.plan_pdf(col=['budget'])
+        self.assertIn('500', text)
+        self.assertNotIn('Avg Qty', text)
+        self.assertNotIn('ACME', text)
+        self.assertLess(width, 900)                                              # few fields fit on A4
+        self.assertGreater(self.plan_pdf()[1], 900)                              # everything plus costs: A3
+
+    def test_2027_downloads_can_end_with_totals(self):
+        self.sale_2025()
+        self.save('A1', '500')
+        self.save('C1', '40')
+        every = self.client.get(PAGE, {'view': '2027', 'page_size': 200}).context['rows']
+        avg = sum(r['avg_qty'] for r in every if r['avg_qty'] is not None)
+        ws = self.plan_sheet(col=['m2', 'total', 'avg_qty', 'variance', 'budget_cost', 'budget'], totals='1')
+        total = [c.value for c in ws[ws.max_row]]
+        self.assertEqual((total[0], total[1], total[2], total[5], total[6]), ('Total', 90, 90, None, 540))
+        self.assertAlmostEqual(total[3], float(avg))
+        self.assertAlmostEqual(total[4], float(avg) - 90)
+        self.assertEqual(ws.auto_filter.ref, f'A1:G{ws.max_row - 2}')            # totals stay out of the filter
+        text, _width = self.plan_pdf(totals='1', col=['avg_qty'])                # same total as Excel, although
+        self.assertIn(f'Total {avg:,.2f}', text)                                 # the PDF lists fewer items
+        self.assertIn('include items not listed', text)
+        self.assertNotIn('Total', self.plan_pdf(col=['budget'])[0])              # no totals unless asked for
+        for export in ('xlsx', 'pdf'):
+            resp = self.client.get(PAGE, {'view': '2027', 'export': export, 'totals': '1', 'q': 'nothing matches'})
+            self.assertEqual(resp.status_code, 200)
+
+    def test_2027_field_choice_is_offered_only_there_and_hides_costs(self):
+        resp = self.client.get(PAGE, {'view': '2027', 'brand': 'ACME', 'col': 'brand', 'totals': '1'})
+        self.assertContains(resp, 'id="export-modal"')
+        self.assertContains(resp, 'class="export-field', count=20)
+        self.assertContains(resp, 'class="export-field export-month"', count=12)
+        self.assertContains(resp, 'href="?view=2027&amp;brand=ACME&export=pdf"')   # old choices are not kept
+        for view in ('qty', 'amount', 'price'):
+            other = self.client.get(PAGE, {'view': view}).content.decode()
+            self.assertNotIn('export-modal', other, view)
+            self.assertNotIn(' export-link', other, view)
+        self.assertEqual(len([c for c in load_workbook(io.BytesIO(self.client.get(
+            PAGE, {'view': 'qty', 'export': 'xlsx', 'col': 'brand', 'totals': '1'}).content)).worksheets[0][1]]), 18)
+        self.client.force_login(self.salesman)
+        resp = self.client.get(PAGE, {'view': '2027'})
+        self.assertContains(resp, 'class="export-field', count=18)
+        self.assertNotContains(resp, 'value="budget_cost"')
+        ws = self.plan_sheet(col=['current_cost', 'budget_cost'])                     # not allowed: ignored
+        self.assertNotIn('Current Cost', [c.value for c in ws[1]])
 
     def test_pdf_without_brand_lists_only_items_with_sales_or_budget(self):
         text = self.pdf_text()
