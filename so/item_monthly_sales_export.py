@@ -4,6 +4,10 @@ Excel / PDF export for the Item Monthly Sales page.
 Receives the rows the page itself builds (so numbers always match the screen) and writes the same
 table: net sales amount per item for Jan-Dec plus the item total, and the tab's proposed budget as the last
 column. Graphs are intentionally not included.
+
+The sales amount export also gets `totals` = {'months': [12], 'total', 'years': [{label, total}]}: a month totals
+row (under the items in Excel, so sorting and filtering leave it alone; on top of the table in the PDF) and the
+total of each year.
 """
 import calendar
 from io import BytesIO
@@ -33,7 +37,7 @@ def _stamp():
     return timezone.localtime().strftime('%Y%m%d_%H%M')
 
 
-def xlsx_response(rows, year, filter_lines, view='amount', pmode='latest'):
+def xlsx_response(rows, year, filter_lines, view='amount', pmode='latest', totals=None):
     from openpyxl import Workbook
     from openpyxl.styles import Alignment, Font, PatternFill
 
@@ -103,6 +107,14 @@ def xlsx_response(rows, year, filter_lines, view='amount', pmode='latest'):
     ws.freeze_panes = 'D2'
     ws.auto_filter.ref = ws.dimensions
 
+    if totals and rows:
+        ws.auto_filter.ref = f'A1:{ws.cell(row=1, column=len(head)).column_letter}{len(rows) + 1}'
+        n = len(rows) + 3          # one empty row keeps the totals out of sorting and filtering
+        ws.cell(row=n, column=1, value='Total').font = Font(bold=True)
+        for column, v in enumerate(list(totals['months']) + [totals['total']], start=4):
+            cell = ws.cell(row=n, column=column, value=float(v))
+            cell.number_format, cell.font = '#,##0.00;[Red]-#,##0.00', Font(bold=True)
+
     info = wb.create_sheet('Filter')
     info.append(['Report', ('Item Monthly Sales - average unit price of each month, weighted by quantity (invoice lines only)' if avg
                  else 'Item Monthly Sales - latest unit price of each month (invoice lines only)') if price
@@ -112,7 +124,10 @@ def xlsx_response(rows, year, filter_lines, view='amount', pmode='latest'):
     for label, value in filter_lines:
         info.append([label, value])
     info.append(['Items', len(rows)])
-    info.column_dimensions['A'].width = 14
+    for y in (totals['years'] if totals else []):
+        info.append([f"Total {y['label']}", float(y['total'])])
+        info.cell(row=info.max_row, column=2).number_format = '#,##0.00;[Red]-#,##0.00'
+    info.column_dimensions['A'].width = 18 if totals else 14
     info.column_dimensions['B'].width = 60
 
     buf = BytesIO()
@@ -123,7 +138,7 @@ def xlsx_response(rows, year, filter_lines, view='amount', pmode='latest'):
     return resp
 
 
-def pdf_response(rows, year, filter_lines, view='amount', pmode='latest'):
+def pdf_response(rows, year, filter_lines, view='amount', pmode='latest', totals=None):
     """Returns an HttpResponse, or None when there are too many rows for one PDF."""
     if len(rows) > PDF_ROW_LIMIT:
         return None
@@ -154,6 +169,12 @@ def pdf_response(rows, year, filter_lines, view='amount', pmode='latest'):
     # the long budget heading wraps at spaces only (the other heading style may split a word)
     data[0].append(Paragraph(LABELS[VIEW_FIELD[view]], ParagraphStyle('mshb', parent=hcell_r, wordWrap=None)))
     head.append(LABELS[VIEW_FIELD[view]])
+    if totals and rows:     # the month totals sit on top of the table
+        bold = ParagraphStyle('mstl', parent=cell, fontName='Helvetica-Bold')
+        bold_num = ParagraphStyle('mstn', parent=num, fontName='Helvetica-Bold', fontSize=5.8)
+        data.append([Paragraph('Total (all items)', bold), '']
+                    + [Paragraph(money(v), bold_num) for v in totals['months']]
+                    + [Paragraph(money(totals['total']), bold_num), ''])
     for r in rows:
         item = f"<b>{escape(r['item_code'])}</b>"
         if r['description']:
@@ -195,6 +216,9 @@ def pdf_response(rows, year, filter_lines, view='amount', pmode='latest'):
         ('LEFTPADDING', (0, 0), (-1, -1), 3), ('RIGHTPADDING', (0, 0), (-1, -1), 3),
     ]))
 
+    if totals and rows:
+        table.setStyle(TableStyle([('BACKGROUND', (0, 1), (-1, 1), colors.HexColor('#EEF5EE'))]))
+
     def footer(canvas, doc):
         canvas.saveState()
         canvas.setFont('Helvetica', 8)
@@ -207,9 +231,12 @@ def pdf_response(rows, year, filter_lines, view='amount', pmode='latest'):
     buf = BytesIO()
     doc = SimpleDocTemplate(buf, pagesize=page, leftMargin=8 * mm, rightMargin=8 * mm, topMargin=8 * mm, bottomMargin=11 * mm,
                             title='Item Monthly Sales', author='Junaid')
+    notes = []
+    if totals:
+        notes.append(Paragraph('   |   '.join(f"<b>Total {y['label']}:</b> {y['total']:,.2f}" for y in totals['years']), cell))
     doc.build([Paragraph('Item Monthly Sales', title),
                Paragraph(('Average unit price of each month, weighted by quantity (invoice lines only)' if avg else 'Latest unit price of each month (invoice lines only)') if price else 'Net sales amount (invoices less credit memos)', cell), Paragraph(escape(sub), cell),
-               Spacer(1, 3 * mm), table], onFirstPage=footer, onLaterPages=footer)
+               *notes, Spacer(1, 3 * mm), table], onFirstPage=footer, onLaterPages=footer)
     resp = HttpResponse(buf.getvalue(), content_type='application/pdf')
     resp['Content-Disposition'] = f'attachment; filename="item_monthly_{"unit_price" if price else "sales"}_{year}_{_stamp()}.pdf"'
     resp['Cache-Control'] = 'private, no-store'

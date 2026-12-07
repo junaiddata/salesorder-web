@@ -1636,3 +1636,20 @@ class ItemAverageCost(models.Model):
 
     def __str__(self):
         return f'{self.item_code} {self.year}: {self.cost}'
+
+
+class ItemAverageQty(models.Model):
+    """Avg Qty typed by an admin on the Item Average Sales page, used for the budget year. Without a row the
+    pages use the 3-year average sold qty. A company-wide figure: it is not applied to filtered sales.
+    """
+    item_code = models.CharField(max_length=100)
+    year = models.PositiveSmallIntegerField()
+    qty = models.DecimalField(max_digits=14, decimal_places=2)
+    updated_by = models.ForeignKey(User, on_delete=models.SET_NULL, null=True, blank=True, related_name='+')
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        constraints = [models.UniqueConstraint(fields=['item_code', 'year'], name='uniq_item_avg_qty_item_year')]
+
+    def __str__(self):
+        return f'{self.item_code} {self.year}: {self.qty}'

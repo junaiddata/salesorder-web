@@ -10,7 +10,8 @@ Kept apart from the Sales Amount / Unit Price code. Budget saving is in item_mon
   * The budget is one company-wide whole number per item. Everyone sees it, only Role = Admin may change it.
   * PDF without a brand filter lists only items that have sales or a budget (a PDF cannot hold the whole master).
   * Avg Qty (3 yrs) is the figure of the Item Average Sales page: the sold qty of its three years / 3, whatever
-    year is selected here, within the same store / salesman filters and user scope.
+    year is selected here, within the same store / salesman filters and user scope. A quantity typed there
+    replaces the average here too, under the same rule (whole-company view only).
   * The 2027 tab (plan=True) is this tab fixed to PLAN_YEAR, with the same column headings, plus
     Variance = Avg Qty (3 yrs) - Total Qty (blank for an item without sales in the average's years).
     Admins also get Current Cost and Purchase Cost 2027 there: the figures and the saved costs of the Item
@@ -59,7 +60,7 @@ def _counted_lines(f):
 def add_average_qty(request, rows):
     """Set r['avg_qty'] on each row: Avg Qty of the Item Average Sales page, None without a sale in its years."""
     # imported here: item_average_sales_views imports this module
-    from .item_average_sales_views import YEARS, _round, _year_filters
+    from .item_average_sales_views import YEARS, _round, _year_filters, saved_quantities
 
     sold = {}   # item_code -> net qty of all the years
     for year in YEARS:
@@ -68,9 +69,13 @@ def add_average_qty(request, rows):
                 code = (line['item_code'] or '').strip()
                 if code:
                     sold[code] = sold.get(code, ZERO) + (line['qty'] or ZERO)
+    typed = saved_quantities(_year_filters(request, YEARS[0]), request.user)
     for r in rows:
         total = sold.get(r['item_code'])
-        r['avg_qty'] = None if total is None else _round(total / len(YEARS))
+        # an item without sales in these years is not on Item Average Sales: no typed qty for it either
+        r['avg_edited'] = total is not None and r['item_code'] in typed
+        r['avg_qty'] = (None if total is None
+                        else typed[r['item_code']] if r['avg_edited'] else _round(total / len(YEARS)))
 
 
 def add_variance(rows):
@@ -265,6 +270,8 @@ def xlsx_response(rows, year, filter_lines, plan=False, show_cost=False):
             ws.cell(row=n, column=16).font = Font(bold=True)
         if r['avg_qty'] is not None:
             put_qty(ws.cell(row=n, column=17), r['avg_qty'])
+            if r['avg_edited']:
+                ws.cell(row=n, column=17).number_format = '#,##0.00 "(edited)"'
         if plan and r['variance'] is not None:
             put_qty(ws.cell(row=n, column=18), r['variance'])
         if show_cost:
@@ -291,7 +298,8 @@ def xlsx_response(rows, year, filter_lines, plan=False, show_cost=False):
     for label, value in filter_lines:
         info.append([label, value])
     info.append(['Budget', f'{BUDGET_LABEL} is a quantity for the whole company (salesman / store filters do not change it)'])
-    info.append([AVG_LABEL, 'Sold qty of the three years of Item Average Sales / 3, whatever year is exported'])
+    info.append([AVG_LABEL, 'Sold qty of the three years of Item Average Sales / 3, whatever year is exported, or the '
+                            'quantity typed on that page (marked edited)'])
     if plan:
         info.append(['Variance', f'{AVG_LABEL} - Total Qty'])
     if show_cost:
@@ -337,7 +345,8 @@ def pdf_response(rows, year, filter_lines, plan=False, show_cost=False):
         line = [Paragraph(item, cell), Paragraph(escape(r['brand'] or '-'), brand_style)]
         line += [Paragraph(qty(v), num) for v in r['m']]
         line.append(Paragraph(f"<b>{_qty_text(r['total']) if r['sold'] else '-'}</b>", num))
-        line.append(Paragraph('-' if r['avg_qty'] is None else qty(r['avg_qty']) if r['avg_qty'] else '0', num))
+        average = '-' if r['avg_qty'] is None else qty(r['avg_qty']) if r['avg_qty'] else '0'
+        line.append(Paragraph(average + ('<br/>(edited)' if r['avg_edited'] else ''), num))
         if plan:
             line.append(Paragraph('-' if r['variance'] is None else qty(r['variance']) if r['variance'] else '0', num))
         if show_cost:

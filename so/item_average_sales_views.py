@@ -10,7 +10,11 @@ The rules are the ones of the Item Monthly Sales page, imported from it so both 
     lines of _price_lines (invoice lines with qty and price above 0, cancelled documents skipped)
   * user scope, Z.DUTY, store and salesman filters: _filters
 
-Avg Qty is always the three years' qty divided by 3, even for an item not sold in every year.
+Avg Qty is the three years' qty divided by 3, even for an item not sold in every year, unless an admin typed one
+(ItemAverageQty). A typed qty is a company-wide figure, so it is used (and can be edited) only when the sales
+shown are the whole company's: no store or salesman filter, and a user who sees every salesman. Where it is
+used it replaces the average everywhere: both amounts, the totals, the downloads, and Avg Qty / Variance on
+Item Monthly Sales.
 Avg Selling Price is the simple average of the yearly prices, over the years that have one only.
 Selling Amount is worked out from the two rounded figures shown, so it can be checked by hand.
 
@@ -28,7 +32,7 @@ Purchase cost, for admins only (screen and downloads):
   * Current Cost = the cost in the Item Master (Items.item_cost) today; blank when it is not above 0.
     Store and salesman filters do not change it.
   * Purchase Cost 2027 = the cost an admin typed (ItemAverageCost), else the Current Cost.
-  * Total Purchase Amount 2027 = sum of Avg Qty x Purchase Cost 2027. There is no column for it.
+  * Total Purchase Amount 2027 = the Purchase Cost 2027 column added up (no quantity involved).
 """
 import calendar
 from datetime import date
@@ -49,7 +53,8 @@ from .item_monthly_sales_budget import BUDGET_YEAR, _item_exists, can_edit_budge
 from .item_monthly_sales_export import PDF_ROW_LIMIT
 from .item_monthly_sales_qty import _qty_text, build_rows
 from .item_monthly_sales_views import _filters, _price_lines
-from .models import ItemAverageCost, ItemAveragePrice, Items
+from .models import ItemAverageCost, ItemAveragePrice, ItemAverageQty, Items
+from .sap_salesorder_views import salesman_scope_q_salesorder
 
 YEARS = (2024, 2025, 2026)
 ZERO = Decimal('0')
@@ -107,7 +112,19 @@ def _search_codes(q, year_filters):
     return {(c or '').strip() for c in codes}
 
 
-def build_average_rows(year_filters, q, brand_filter):
+def is_whole_company(f, user):
+    """True when the sales of the filters f are the whole company's, so a typed Avg Qty belongs to them."""
+    return not f['store'] and not f['salesman_filter'] and salesman_scope_q_salesorder(user) == Q()
+
+
+def saved_quantities(f, user):
+    """{item_code: typed Avg Qty} that applies to the filters f; empty for a filtered or restricted view."""
+    if not is_whole_company(f, user):
+        return {}
+    return dict(ItemAverageQty.objects.filter(year=BUDGET_YEAR).values_list('item_code', 'qty'))
+
+
+def build_average_rows(year_filters, q, brand_filter, typed_qty=None):
     """One row per item with sales in at least one of the YEARS, highest selling amount first."""
     items = {}
     for index, f in enumerate(year_filters):
@@ -137,8 +154,11 @@ def build_average_rows(year_filters, q, brand_filter):
         codes = _search_codes(q, year_filters)
         rows = [it for it in rows if it['item_code'] in codes]
     saved = dict(ItemAveragePrice.objects.filter(year=BUDGET_YEAR).values_list('item_code', 'price'))
+    typed_qty = typed_qty or {}
     for it in rows:
-        it['avg_qty'] = _round(sum(it['qty'], ZERO) / len(YEARS))
+        it['calc_qty'] = _round(sum(it['qty'], ZERO) / len(YEARS))
+        it['qty_edited'] = it['item_code'] in typed_qty
+        it['avg_qty'] = typed_qty[it['item_code']] if it['qty_edited'] else it['calc_qty']
         priced = [p for p in it['price'] if p is not None]
         it['avg_price'] = _round(sum(priced, ZERO) / len(priced)) if priced else None
         it['amount'] = None if it['avg_price'] is None else _round(it['avg_qty'] * it['avg_price'])
@@ -171,16 +191,9 @@ def add_costs(rows):
         it['budget_cost'] = saved[it['item_code']] if it['cost_edited'] else it['current_cost']
 
 
-def add_purchase_costs(rows):
-    """Add the purchase cost figures to the rows of build_average_rows."""
-    add_costs(rows)
-    for it in rows:
-        it['purchase_amount'] = None if it['budget_cost'] is None else _round(it['avg_qty'] * it['budget_cost'])
-
-
 def _purchase_total(rows):
-    """(Total Purchase Amount of the budget year, or None when no item has a cost; items without a cost)."""
-    values = [it['purchase_amount'] for it in rows if it['purchase_amount'] is not None]
+    """(sum of the Purchase Cost column of the budget year, or None when no item has one; items without)."""
+    values = [it['budget_cost'] for it in rows if it['budget_cost'] is not None]
     return (sum(values, ZERO) if values else None), len(rows) - len(values)
 
 
@@ -199,12 +212,14 @@ def _totals(rows):
 
 def _total_cards(totals):
     """The totals as shown above the table: label, text and whether it is negative."""
-    def card(label, value, text):
-        return {'label': label, 'text': text if value is not None else '', 'neg': value is not None and value < 0}
+    def card(label, value, text, box_id=''):
+        # box_id / total: the boxes the page keeps up to date while Avg Qty is edited
+        return {'label': label, 'text': text if value is not None else '', 'neg': value is not None and value < 0,
+                'id': box_id, 'total': _money(value) if box_id else ''}
 
     cards = [card(f'Qty {_year_label(y)}', qty, _qty_text(qty)) for y, qty in zip(YEARS, totals['qty'])]
-    cards.append(card('Avg Qty (3 yrs)', totals['avg_qty'], _qty_text(totals['avg_qty'])))
-    cards.append(card('Selling Amount', totals['amount'], _money(totals['amount'])))
+    cards.append(card('Avg Qty (3 yrs)', totals['avg_qty'], _qty_text(totals['avg_qty']), 'qty-total'))
+    cards.append(card('Selling Amount', totals['amount'], _money(totals['amount']), 'amount-total'))
     return cards
 
 
@@ -227,9 +242,10 @@ def _cells(it, show_cost=False):
         cells.append({'text': _qty_text(qty) if qty else '', 'neg': qty < 0, 'cls': 'group'})
         cells.append({'text': _money(price), 'neg': False, 'cls': '', 'month': month})
     amount = it['amount']
-    cells.append({'text': _qty_text(it['avg_qty']), 'neg': it['avg_qty'] < 0, 'cls': 'group avg'})
+    cells.append({'text': _qty_text(it['avg_qty']), 'neg': it['avg_qty'] < 0, 'cls': 'group avg', 'edit': 'qty',
+                  'month': 'edited' if it['qty_edited'] else ''})
     cells.append({'text': _money(it['avg_price']), 'neg': False, 'cls': 'avg'})
-    cells.append({'text': _money(amount), 'neg': amount is not None and amount < 0, 'cls': 'avg amt'})
+    cells.append({'text': _money(amount), 'neg': amount is not None and amount < 0, 'cls': 'avg amt sell-amt'})
     if show_cost:
         cells.append({'text': _money(it['current_cost']), 'neg': False, 'cls': 'group'})
         cells.append({'text': _money(it['budget_cost']), 'neg': False, 'cls': 'budget', 'edit': 'cost',
@@ -288,7 +304,7 @@ def _unpriced_note(unpriced):
 
 def _purchase_note(rows):
     total, uncosted = _purchase_total(rows)
-    return (f'Total Purchase Amount {BUDGET_YEAR} (Avg Qty x Purchase Cost {BUDGET_YEAR}): {_money(total) or "-"}. '
+    return (f'Total Purchase Amount {BUDGET_YEAR} (sum of Purchase Cost {BUDGET_YEAR}): {_money(total) or "-"}. '
             f'Items without a {BUDGET_YEAR} purchase cost: {uncosted}')
 
 
@@ -305,10 +321,11 @@ def item_average_sales(request):
         page_size = 50
     page_size = max(10, min(page_size, 200))
 
-    rows = build_average_rows(year_filters, q, brand_filter)
+    typed_qty = saved_quantities(year_filters[0], request.user)
+    rows = build_average_rows(year_filters, q, brand_filter, typed_qty)
     show_cost = can_edit_budget(request.user)      # purchase costs are for admins only
     if show_cost:
-        add_purchase_costs(rows)
+        add_costs(rows)
 
     export = request.GET.get('export', '').strip().lower()
     if export in ('xlsx', 'pdf'):
@@ -357,6 +374,7 @@ def item_average_sales(request):
         'year_labels': [_year_label(y) for y in YEARS],
         'current_label': _year_label(YEARS[-1]), 'budget_year': BUDGET_YEAR,
         'can_edit': can_edit_budget(request.user),
+        'can_edit_qty': can_edit_budget(request.user) and is_whole_company(year_filters[0], request.user),
         'brands': list(Items.objects.exclude(item_firm__isnull=True).exclude(item_firm='')
                        .values_list('item_firm', flat=True).distinct().order_by('item_firm')),
         'salesmen': sorted({s for f in year_filters for s in f['salesmen']}),
@@ -411,6 +429,29 @@ def save_item_average_cost(request):
         ItemAverageCost.objects.update_or_create(
             item_code=code, year=BUDGET_YEAR, defaults={'cost': cost, 'updated_by': request.user})
     return JsonResponse({'ok': True, 'cost': None if cost is None else str(cost)})
+
+
+@login_required
+@require_POST
+def save_item_average_qty(request):
+    """POST item + qty. An empty qty removes the saved one: the 3-year average applies again."""
+    if not can_edit_budget(request.user):
+        return JsonResponse({'ok': False, 'error': 'Only an admin can change the quantity.'}, status=403)
+    code = request.POST.get('item', '').strip()
+    if not code or len(code) > 100 or 'qty' not in request.POST:
+        return JsonResponse({'ok': False, 'error': 'Bad request.'}, status=400)
+    try:
+        qty = parse_budget_value('unit_price', request.POST['qty'])    # 0 or more, up to 2 decimals
+    except ValueError as exc:
+        return JsonResponse({'ok': False, 'error': str(exc)}, status=400)
+    if qty is None:
+        ItemAverageQty.objects.filter(item_code=code, year=BUDGET_YEAR).delete()
+    else:
+        if not _item_exists(code):
+            return JsonResponse({'ok': False, 'error': 'Unknown item.'}, status=400)
+        ItemAverageQty.objects.update_or_create(
+            item_code=code, year=BUDGET_YEAR, defaults={'qty': qty, 'updated_by': request.user})
+    return JsonResponse({'ok': True, 'qty': None if qty is None else str(qty)})
 
 
 # ---------------------------------------------------------------- Excel / PDF
@@ -469,6 +510,8 @@ def _xlsx_response(rows, filter_lines, fields, with_totals):
                 put_format(n, 'budget_cost', '#,##0.00 "(edited)"')
         if it['edited']:
             put_format(n, 'budget_price', '#,##0.00 "(edited)"')
+        if it['qty_edited']:
+            put_format(n, 'avg_qty', '#,##0.00 "(edited)"')
         for key in ('amount', 'budget_amount'):
             put_bold(n, key)
 
@@ -497,7 +540,8 @@ def _xlsx_response(rows, filter_lines, fields, with_totals):
     for label, value in filter_lines:
         info.append([label, None])
         put_text(info.cell(row=info.max_row, column=2), value)
-    info.append(['Rules', 'Avg Qty = 3 years of sold qty (invoices less returns) / 3. Last month price = average '
+    info.append(['Rules', 'Avg Qty = 3 years of sold qty (invoices less returns) / 3, or the quantity an admin typed '
+                          '(marked edited; not used with a Store or Salesman filter). Last month price = average '
                           'price (weighted by qty) of the last month of the year with a sale. Avg Selling Price = '
                           'average of those prices, over the years that have one. Selling Amount = Avg Qty x '
                           f'Avg Selling Price. Avg Selling Price {BUDGET_YEAR} = the {YEARS[-1]} last month price '

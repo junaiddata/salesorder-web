@@ -316,6 +316,77 @@ class SoldQtyTests(TestCase):
         self.assertNotIn('Cost', text)
         self.assertNotIn('11.57', text)
 
+    def test_qty_typed_on_item_average_sales_is_used_here(self):
+        save_qty = reverse('item_average_sales_qty')
+        self.sale_2025()
+        self.assertEqual(self.client.post(save_qty, {'item': 'A1', 'qty': '200'}).status_code, 200)
+        for view in ('qty', '2027'):
+            resp = self.client.get(PAGE, {'view': view})
+            a = {r['item_code']: r for r in resp.context['rows']}['A1']
+            self.assertEqual((a['avg_qty'], a['avg_edited']), (D('200.00'), True), view)
+            self.assertEqual(a['variance'], D(200) - a['total'], view)
+            self.assertIn('200<span class="budget-status">edited</span>', resp.content.decode())
+            ws = load_workbook(io.BytesIO(self.client.get(PAGE, {'view': view, 'export': 'xlsx'}).content)).worksheets[0]
+            row = {r[0].value: r for r in ws.iter_rows(min_row=2)}['A1']
+            self.assertEqual(row[16].value, 200)
+            self.assertIn('(edited)', row[16].number_format)
+            self.assertIn('(edited)', self.pdf_text(view=view, year=2026))
+        for params in ({'store': 'HO'}, {'salesman': 'KADER'}):
+            self.assertEqual(self.rows(**params)['A1']['avg_qty'], D('34.33'), params)
+        self.client.force_login(self.salesman)
+        self.assertEqual(self.rows()['A1']['avg_qty'], D('34.33'))
+
+    def test_sales_amount_totals_by_month_and_year(self):
+        self.sale_2025()                                                   # A1: 90 x 2 in Feb 2025
+        self._doc(SAPARInvoice, SAPARInvoiceItem, 'Y1', 6, self.a, 20, 'KADER')
+        SAPARInvoice.objects.filter(invoice_number='Y1').update(posting_date=date(2024, 6, 5))
+        for n in range(12):                                                # more items than one page
+            item = Items.objects.create(item_code=f'P{n:02}', item_description='Fitting', item_firm='ACME')
+            self._doc(SAPARInvoice, SAPARInvoiceItem, f'P{n:02}', 7, item, 1, 'KADER')
+        resp = self.client.get(PAGE, {'view': 'amount', 'year': 2026, 'page_size': 10})
+        self.assertEqual(len(resp.context['rows']), 10)
+        totals = {y['year']: y['total'] for y in resp.context['year_totals']}
+        months = resp.context['month_totals']
+        self.assertEqual(totals[2024], D(40))
+        self.assertEqual(totals[2025], D(180))
+        self.assertEqual(totals[2026], resp.context['grand_total'])
+        self.assertEqual(sum(months), resp.context['grand_total'])
+        self.assertEqual(months[6], D(24))                                 # July: the 12 items of all pages
+        html = resp.content.decode()
+        for part in ('Total Sales 2024', 'Total Sales 2026 to date', 'Total (all 14 items)'):
+            self.assertIn(part, html)
+        self.assertLess(html.index('Total (all 14 items)'), html.index('class="item-code item-open"'))   # on top
+        # another selected year gives the same year totals; filters apply to all of them
+        other = self.client.get(PAGE, {'year': 2025}).context
+        self.assertEqual({y['year']: y['total'] for y in other['year_totals']}, totals)
+        zed = self.client.get(PAGE, {'brand': 'ZED', 'year': 2026}).context
+        self.assertEqual([y['total'] for y in zed['year_totals']], [D(0), D(0), D(200)])
+        self.client.force_login(self.salesman)
+        own = self.client.get(PAGE, {'year': 2026}).context
+        self.assertEqual(own['year_totals'][-1]['total'], resp.context['grand_total'] - D(200))   # without OTHER's B1
+
+    def test_sales_amount_totals_in_excel_and_pdf_only_on_that_tab(self):
+        from pypdf import PdfReader
+        self.sale_2025()
+        resp = self.client.get(PAGE, {'view': 'amount', 'year': 2026, 'export': 'xlsx'})
+        wb = load_workbook(io.BytesIO(resp.content))
+        ws = wb.worksheets[0]
+        last = [c.value for c in ws[ws.max_row]]
+        self.assertEqual((last[0], last[3], last[15]), ('Total', 20, 226))
+        self.assertEqual(ws.auto_filter.ref, 'A1:Q3')                      # the totals row is outside the filter
+        self.assertIn(('Total 2025', 180), list(wb['Filter'].iter_rows(values_only=True)))
+        resp = self.client.get(PAGE, {'view': 'amount', 'year': 2026, 'export': 'pdf'})
+        text = ' '.join(' '.join(p.extract_text() for p in PdfReader(io.BytesIO(resp.content)).pages).split())
+        self.assertIn('Total 2025: 180.00', text)
+        self.assertLess(text.index('Total (all items)'), text.index('A1'))
+        for view in ('price', 'qty', '2027'):
+            resp = self.client.get(PAGE, {'view': view, 'year': 2026})
+            self.assertNotIn('class="year-totals"', resp.content.decode(), view)
+            self.assertNotIn('Total (all', resp.content.decode(), view)
+        for export in ('xlsx', 'pdf'):
+            resp = self.client.get(PAGE, {'view': 'amount', 'export': export, 'q': 'nothing matches this'})
+            self.assertEqual(resp.status_code, 200)
+
     def test_pdf_without_brand_lists_only_items_with_sales_or_budget(self):
         text = self.pdf_text()
         self.assertIn('A1', text)

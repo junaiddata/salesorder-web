@@ -163,7 +163,7 @@
 
     <section class="totals" aria-label="Totals of all items matching the filters">
       <div class="card total"><span>Items</span><strong>{{ totals.items }}</strong><small>all pages of the applied filters</small></div>
-      {% for t in total_cards %}<div class="card total"><span>Total {{ t.label }}</span><strong{% if t.neg %} class="neg"{% endif %}>{{ t.text|default:"&ndash;" }}</strong></div>{% endfor %}
+      {% for t in total_cards %}<div class="card total"><span>Total {{ t.label }}</span><strong{% if t.id %} id="{{ t.id }}" data-total="{{ t.total }}"{% endif %}{% if t.neg %} class="neg"{% endif %}>{{ t.text|default:"&ndash;" }}</strong></div>{% endfor %}
       {% if show_cost %}<div class="card total budget-total"><span>Total Purchase Amount {{ budget_year }}</span><strong id="purchase-total"{% if purchase_total_neg %} class="neg"{% endif %} data-total="{{ purchase_total_text }}" data-items="{{ totals.items }}" data-missing="{{ uncosted }}">{{ purchase_total_text|default:"&ndash;" }}</strong></div>{% endif %}
       <div class="card total budget-total"><span>Total Budget Amount {{ budget_year }}</span><strong id="budget-total"{% if budget_total_neg %} class="neg"{% endif %} data-total="{{ budget_total_text }}" data-items="{{ totals.items }}" data-missing="{{ totals.unpriced }}">{{ budget_total_text|default:"&ndash;" }}</strong><small id="budget-unpriced"{% if not totals.unpriced %} hidden{% endif %}>Items without a {{ budget_year }} price: <b>{{ totals.unpriced }}</b></small></div>
     </section>
@@ -190,7 +190,7 @@
             <tr>
               <td class="left"><span class="item-code">{{ r.item_code }}</span><span class="item-desc" title="{{ r.description }}">{{ r.description }}</span></td>
               <td class="left">{{ r.brand|default:"&mdash;" }}</td>
-              {% for c in r.cells %}<td class="{{ c.cls }}{% if c.neg %} neg{% endif %}">{% if c.edit == 'price' and can_edit %}<input type="text" inputmode="decimal" class="price-input{% if r.edited %} edited{% endif %}" maxlength="16" autocomplete="off" aria-label="Average selling price {{ budget_year }} for {{ r.item_code }}" title="Last Month Price {{ current_label }}: {{ r.current_price|default_if_none:'none' }}" data-kind="price" data-item="{{ r.item_code }}" data-qty="{{ r.avg_qty }}" data-default="{{ r.current_price|default_if_none:'' }}" value="{{ r.budget_price|default_if_none:'' }}"><span class="price-status">{% if r.edited %}edited{% endif %}</span>{% elif c.edit == 'cost' and can_edit %}<input type="text" inputmode="decimal" class="price-input{% if r.cost_edited %} edited{% endif %}" maxlength="16" autocomplete="off" aria-label="Purchase cost {{ budget_year }} for {{ r.item_code }}" title="Current Cost: {{ r.current_cost|default_if_none:'none' }}" data-kind="cost" data-item="{{ r.item_code }}" data-qty="{{ r.avg_qty }}" data-default="{{ r.current_cost|default_if_none:'' }}" value="{{ r.budget_cost|default_if_none:'' }}"><span class="price-status">{% if r.cost_edited %}edited{% endif %}</span>{% elif c.text %}{{ c.text }}{% if c.month %} <span class="month">({{ c.month }})</span>{% endif %}{% else %}<span class="zero">&ndash;</span>{% endif %}</td>{% endfor %}
+              {% for c in r.cells %}<td class="{{ c.cls }}{% if c.neg %} neg{% endif %}">{% if c.edit == 'price' and can_edit %}<input type="text" inputmode="decimal" class="price-input{% if r.edited %} edited{% endif %}" maxlength="16" autocomplete="off" aria-label="Average selling price {{ budget_year }} for {{ r.item_code }}" title="Last Month Price {{ current_label }}: {{ r.current_price|default_if_none:'none' }}" data-kind="price" data-item="{{ r.item_code }}" data-qty="{{ r.avg_qty }}" data-default="{{ r.current_price|default_if_none:'' }}" value="{{ r.budget_price|default_if_none:'' }}"><span class="price-status">{% if r.edited %}edited{% endif %}</span>{% elif c.edit == 'qty' and can_edit_qty %}<input type="text" inputmode="decimal" class="price-input{% if r.qty_edited %} edited{% endif %}" maxlength="16" autocomplete="off" aria-label="Average quantity for {{ r.item_code }}" title="3-year average: {{ r.calc_qty }}" data-kind="qty" data-item="{{ r.item_code }}" data-price="{{ r.avg_price|default_if_none:'' }}" data-default="{{ r.calc_qty }}" value="{{ r.avg_qty }}"><span class="price-status">{% if r.qty_edited %}edited{% endif %}</span>{% elif c.edit == 'cost' and can_edit %}<input type="text" inputmode="decimal" class="price-input{% if r.cost_edited %} edited{% endif %}" maxlength="16" autocomplete="off" aria-label="Purchase cost {{ budget_year }} for {{ r.item_code }}" title="Current Cost: {{ r.current_cost|default_if_none:'none' }}" data-kind="cost" data-item="{{ r.item_code }}" data-qty="{{ r.avg_qty }}" data-default="{{ r.current_cost|default_if_none:'' }}" value="{{ r.budget_cost|default_if_none:'' }}"><span class="price-status">{% if r.cost_edited %}edited{% endif %}</span>{% elif c.text %}{{ c.text }}{% if c.month %} <span class="month">({{ c.month }})</span>{% endif %}{% else %}<span class="zero">&ndash;</span>{% endif %}</td>{% endfor %}
             </tr>
             {% empty %}
             <tr><td colspan="{{ column_count }}" class="empty-state">No sales found for the selected filters.</td></tr>
@@ -315,8 +315,9 @@
   <script>
     // ---- Budget price: work out the amount while typing, save when the box changes ----
     (function () {
-      // the two kinds of box: the selling price (with its row amount) and the purchase cost
+      // the kinds of box: avg qty, the selling price (with its row amount) and the purchase cost
       var KINDS = {
+        qty: {url: "{% url 'item_average_sales_qty' %}", rowAmount: false, reset: 'Back to 3-year average'},
         price: {url: "{% url 'item_average_sales_price' %}", total: 'budget-total', missing: 'budget-unpriced', rowAmount: true, reset: 'Back to last month price'},
         cost: {url: "{% url 'item_average_sales_cost' %}", total: 'purchase-total', missing: null, rowAmount: false, reset: 'Back to current cost'}
       };
@@ -360,19 +361,51 @@
         };
       }
       var totals = {price: runningTotal(KINDS.price), cost: runningTotal(KINDS.cost)};
+      // a saved Avg Qty moves its row's two amounts and the Avg Qty, Selling Amount and Budget Amount totals
+      function moveBox(id, before, after, trim) {
+        var box = document.getElementById(id);
+        if (before === null || after === null) return;               // no selling price: not part of the amount
+        var total = (cents(box.getAttribute('data-total')) || BigInt(0)) + cents(after) - cents(before);
+        var text = withCommas(total);
+        box.setAttribute('data-total', text);
+        box.textContent = trim ? text.replace(/\.00$/, '') : text;
+        box.classList.toggle('neg', total < 0);
+      }
+      function useQty(input, before, after) {
+        var row = input.closest('tr'), price = input.getAttribute('data-price');
+        var amount = amountText(after, price), cell = row.querySelector('.sell-amt');
+        moveBox('qty-total', before, after, true);
+        moveBox('amount-total', amountText(before, price), amount, false);
+        if (amount !== null) {
+          cell.textContent = amount;
+          cell.classList.toggle('neg', amount.charAt(0) === '-');
+        }
+        var priceBox = row.querySelector('.price-input[data-kind="price"]');
+        priceBox.setAttribute('data-qty', after);
+        priceBox.requantify();
+      }
       document.querySelectorAll('.price-input').forEach(function (input) {
         var name = input.getAttribute('data-kind'), kind = KINDS[name], moveTotal = totals[name];
         var status = input.nextElementSibling;
         var cell = kind.rowAmount ? input.closest('tr').querySelector('.budget-amt') : null;
         var queue = Promise.resolve();   // saves of one box run in the order they were typed
         var latest = 0;
-        var counted = amountText(input.getAttribute('data-qty'), input.defaultValue || input.getAttribute('data-default'));
+        // what a row adds to its total: qty x price for the budget, the cost itself for the purchase total
+        function qty() { return kind.rowAmount ? input.getAttribute('data-qty') : '1'; }
+        var stored = input.defaultValue || input.getAttribute('data-default');      // the value the server has
+        var counted = name === 'qty' ? null : amountText(qty(), stored);
+        function recount() {
+          var now = amountText(qty(), stored);
+          moveTotal(counted, now);
+          counted = now;
+        }
         function showAmount() {
           if (!cell) return;
-          var text = amountText(input.getAttribute('data-qty'), input.value || input.getAttribute('data-default'));
+          var text = amountText(qty(), input.value || input.getAttribute('data-default'));
           cell.textContent = text === null ? '\u2013' : text;
           cell.classList.toggle('neg', text !== null && text.charAt(0) === '-');
         }
+        if (kind.rowAmount) input.requantify = function () { recount(); showAmount(); };
         function show(text, failed) {
           status.textContent = text;
           status.classList.toggle('err', !!failed);
@@ -394,9 +427,9 @@
                   if (!r.ok || !d.ok) throw new Error(d.error || 'Reload the page and try again.');
                   // every successful save counts in the total, also one that a newer edit has overtaken
                   var saved = d[name];
-                  var now = amountText(input.getAttribute('data-qty'), saved !== null ? saved : input.getAttribute('data-default'));
-                  moveTotal(counted, now);
-                  counted = now;
+                  var before = stored;
+                  stored = saved !== null ? saved : input.getAttribute('data-default');
+                  if (name === 'qty') useQty(input, before, stored); else recount();
                   if (mine !== latest) return;
                   var edited = saved !== null;
                   input.value = edited ? saved : input.getAttribute('data-default');

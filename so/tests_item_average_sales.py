@@ -8,12 +8,13 @@ from django.test import TestCase, override_settings
 from django.urls import reverse
 from openpyxl import load_workbook
 
-from .models import (ItemAverageCost, ItemAveragePrice, ItemBudget, Items, Role, SAPARCreditMemo, SAPARCreditMemoItem,
+from .models import (ItemAverageCost, ItemAveragePrice, ItemAverageQty, ItemBudget, Items, Role, SAPARCreditMemo, SAPARCreditMemoItem,
                      SAPARInvoice, SAPARInvoiceItem)
 
 PAGE = reverse('item_average_sales')
 SAVE = reverse('item_average_sales_price')
 SAVE_COST = reverse('item_average_sales_cost')
+SAVE_QTY = reverse('item_average_sales_qty')
 
 
 @override_settings(ALLOWED_HOSTS=['testserver'])
@@ -216,7 +217,7 @@ class ItemAverageSalesTests(TestCase):
         self.assertEqual((rows['B1']['current_cost'], rows['B1']['budget_cost']), (None, None))
         self.assertEqual((a['amount'], a['budget_price'], a['budget_amount']), (D('3699.00'), D('15.00'), D('4500.00')))
         resp = self.client.get(PAGE)
-        self.assertContains(resp, 'data-total="3,450.00" data-items="2" data-missing="1"')   # 300 x 11.50
+        self.assertContains(resp, 'data-total="11.50" data-items="2" data-missing="1"')   # the cost, not x qty
         self.assertNotContains(resp, 'Purchased')
         self.assertNotContains(resp, 'Purchase Amount<br>')                                  # no such column
         self.master_cost('A1', 13)                                   # the page follows the master
@@ -234,8 +235,8 @@ class ItemAverageSalesTests(TestCase):
         a = rows['A1']
         self.assertEqual((a['current_cost'], a['budget_cost'], a['cost_edited']), (D('11.50'), D('12.00'), True))
         self.assertEqual((a['budget_price'], a['budget_amount'], a['edited']), (D('15.00'), D('4500.00'), False))
-        self.assertEqual(rows['B1']['purchase_amount'], D('6.66'))
-        self.assertContains(self.client.get(PAGE), 'data-total="3,606.66" data-items="2" data-missing="0"')
+        self.assertEqual(rows['B1']['budget_cost'], D('2.00'))
+        self.assertContains(self.client.get(PAGE), 'data-total="14.00" data-items="2" data-missing="0"')  # 12 + 2
         self.assertFalse(ItemAveragePrice.objects.exists())
         self.assertEqual(Items.objects.get(item_code='A1').item_cost, 11.5)
         self.client.post(SAVE_COST, {'item': 'A1', 'cost': ''})
@@ -252,9 +253,9 @@ class ItemAverageSalesTests(TestCase):
         self.assertIn('(edited)', ws['C2'].number_format)
         self.assertEqual([c.value for c in ws[ws.max_row]], ['Total', None, None])
         info = ' '.join(str(r[1]) for r in ws.parent['Filter'].iter_rows(values_only=True))
-        self.assertIn('Total Purchase Amount 2027 (Avg Qty x Purchase Cost 2027): 3,600.00', info)
+        self.assertIn('Total Purchase Amount 2027 (sum of Purchase Cost 2027): 12.00', info)
         text = ' '.join(self.pdf_text(totals='1').split())
-        for part in ('11.50', '12.00', '3,600.00'):
+        for part in ('11.50', '12.00', 'sum of Purchase Cost 2027): 12.00'):
             self.assertIn(part, text)
 
     def test_costs_are_for_admins_only(self):
@@ -281,6 +282,56 @@ class ItemAverageSalesTests(TestCase):
             self.assertEqual(self.client.post(SAVE_COST, data).status_code, 400, data)
         self.assertEqual(self.client.get(SAVE_COST).status_code, 405)
         self.assertFalse(ItemAverageCost.objects.exists())
+
+    def test_typed_qty_replaces_the_average_in_every_amount(self):
+        self.master_cost('A1', 11.5)
+        resp = self.client.post(SAVE_QTY, {'item': 'A1', 'qty': '1,000'})
+        self.assertEqual(resp.json(), {'ok': True, 'qty': '1000.00'})
+        a = self.rows()['A1']
+        self.assertEqual((a['calc_qty'], a['avg_qty'], a['qty_edited']), (D('300.00'), D('1000.00'), True))
+        self.assertEqual((a['amount'], a['budget_amount']), (D('12330.00'), D('15000.00')))
+        self.assertEqual((a['qty'], a['avg_price'], a['budget_cost']), ([D(100), D(200), D(600)], D('12.33'), D('11.50')))
+        resp = self.client.get(PAGE)
+        totals = resp.context['totals']
+        self.assertEqual((totals['avg_qty'], totals['amount'], totals['budget_amount']),
+                         (D('1003.33'), D('12339.99'), D('15009.99')))
+        self.assertContains(resp, 'id="qty-total" data-total="1,003.33"')
+        self.assertContains(resp, 'id="amount-total" data-total="12,339.99"')
+        self.assertContains(resp, 'data-default="300.00" value="1000.00"')
+        self.assertContains(resp, 'data-total="11.50" data-items="2"')          # purchase total: costs only
+        ws = self.sheet(col=['avg_qty', 'amount', 'budget_amount'], totals='1')
+        self.assertEqual([c.value for c in ws[2]], ['A1', 1000, 12330, 15000])
+        self.assertIn('(edited)', ws['B2'].number_format)
+        self.assertEqual([c.value for c in ws[ws.max_row]], ['Total', 1003.33, 12339.99, 15009.99])
+        self.assertIn('15,009.99', self.pdf_text(totals='1'))
+        self.client.post(SAVE_QTY, {'item': 'A1', 'qty': ''})
+        a = self.rows()['A1']
+        self.assertEqual((a['avg_qty'], a['qty_edited'], a['amount']), (D('300.00'), False, D('3699.00')))
+        self.assertFalse(ItemAverageQty.objects.exists())
+
+    def test_typed_qty_is_only_for_the_whole_company_view(self):
+        self.client.post(SAVE_QTY, {'item': 'A1', 'qty': '1000'})
+        for params in ({'store': 'HO'}, {'salesman': 'KADER'}):
+            resp = self.client.get(PAGE, params)
+            a = {r['item_code']: r for r in resp.context['rows']}['A1']
+            self.assertEqual((a['avg_qty'], a['qty_edited']), (D('300.00'), False), params)
+            self.assertNotContains(resp, 'data-kind="qty"')
+            self.assertContains(resp, 'data-kind="price"')
+        for params in ({'brand': 'ACME'}, {'q': 'pipe'}):                       # these only pick items
+            self.assertEqual(self.rows(**params)['A1']['avg_qty'], D('1000.00'), params)
+        self.login('kader', 'Salesman')                                          # own sales: own average
+        resp = self.client.get(PAGE)
+        self.assertEqual(resp.context['rows'][0]['avg_qty'], D('300.00'))
+        self.assertNotContains(resp, 'data-kind="qty"')
+        self.assertEqual(self.client.post(SAVE_QTY, {'item': 'A1', 'qty': '1'}).status_code, 403)
+        self.assertEqual(ItemAverageQty.objects.get().qty, D('1000.00'))
+
+    def test_bad_quantities_are_refused(self):
+        for data in ({'item': 'A1', 'qty': '-1'}, {'item': 'A1', 'qty': 'abc'}, {'item': 'NOPE', 'qty': '1'},
+                     {'qty': '1'}, {'item': 'A1'}):
+            self.assertEqual(self.client.post(SAVE_QTY, data).status_code, 400, data)
+        self.assertEqual(self.client.get(SAVE_QTY).status_code, 405)
+        self.assertFalse(ItemAverageQty.objects.exists())
 
     def test_budget_price_starts_with_the_current_year_last_month_price(self):
         self.invoice('N1', 2026, self.a, 200, 19, month=11)      # March sold at 15, November at 19

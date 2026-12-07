@@ -6,6 +6,8 @@ Item Monthly Sales - read-only page showing, for every item, month by month:
   * view=2027: the Sold Qty tab fixed to the year 2025, as the history to plan 2027 from. It shows and saves
     the same proposed 2027 quantity budget as view=qty.
 Every view has its own proposed 2027 budget column (see item_monthly_sales_budget.py).
+The Sales Amount view also shows, above its table, the total of every year up to this one and the month totals
+of the selected year (all matching items, all pages); its Excel / PDF carry the same totals.
   * view=price: the LATEST UNIT PRICE of the month (price of the most recent invoice line). Clicking a
     cell lists every invoice line of that item in that month (loaded on click by `item_monthly_sales_lines`).
 
@@ -91,6 +93,27 @@ def _filters(request):
         'inv_items': inv_items, 'cm_items': cm_items,
         'inv_items_all': inv_items_all, 'cm_items_all': cm_items_all,
     }
+
+
+def _year_totals(request, selected_year, selected_total):
+    """[{year, label, total, selected}]: net sales of every year up to this one, same filters as the page."""
+    this_year = date.today().year
+    totals = []
+    for year in range(2024, this_year + 1):
+        if year == selected_year:
+            total = selected_total       # already added up from the rows of the table
+        else:
+            params = request.GET.copy()
+            params['year'] = str(year)
+            f = _filters(SimpleNamespace(GET=params, user=request.user))
+            total = ZERO
+            for qs in (f['inv_items'], f['cm_items']):
+                for line in qs.values('item_code').annotate(sales=_net_value_expr()).order_by():
+                    if (line['item_code'] or '').strip():
+                        total += line['sales'] or ZERO
+        totals.append({'year': year, 'label': f'{year} to date' if year == this_year else str(year),
+                       'total': total, 'selected': year == selected_year})
+    return totals
 
 
 def _price_lines(inv_items):
@@ -192,6 +215,8 @@ def item_monthly_sales(request):
     export = request.GET.get('export', '').strip().lower()
     export = export if export in ('xlsx', 'pdf') else ''
 
+    year_totals = _year_totals(request, selected_year, grand_total) if view == 'amount' else []
+
     def _attach_prices(target_rows):
         """Latest unit price of every month (and of the year) for the given rows."""
         for it in target_rows:
@@ -247,9 +272,12 @@ def item_monthly_sales(request):
             ('Salesman', ', '.join(salesman_filter) or 'All'),
             ('Search', q or '-'),
         ]
+        totals = None
+        if view == 'amount':
+            totals = {'months': month_totals, 'total': grand_total, 'years': year_totals}
         if export == 'xlsx':
-            return xlsx_response(rows, selected_year, filter_lines, view, pmode)
-        resp = pdf_response(rows, selected_year, filter_lines, view, pmode)
+            return xlsx_response(rows, selected_year, filter_lines, view, pmode, totals)
+        resp = pdf_response(rows, selected_year, filter_lines, view, pmode, totals)
         if resp is None:
             return HttpResponse(
                 f'{len(rows)} items are too many for one PDF (max {PDF_ROW_LIMIT}). '
@@ -290,7 +318,7 @@ def item_monthly_sales(request):
         'month_names': MONTH_NAMES_SHORT, 'view': view, 'pmode': pmode,
         'qs_nopmode': params_nopmode.urlencode(),
         'rows': page_rows, 'page_obj': page_obj, 'total_count': paginator.count,
-        'month_totals': month_totals, 'grand_total': grand_total,
+        'month_totals': month_totals, 'grand_total': grand_total, 'year_totals': year_totals,
         'querystring': params.urlencode(),
         'qs_noview': params_noview.urlencode(),
         'budget_label': LABELS[budget_field], 'budget_field': budget_field,

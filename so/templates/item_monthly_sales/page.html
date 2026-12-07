@@ -147,6 +147,12 @@
     th.col-bud, td.col-bud { border-left: 2px solid var(--border); text-align: right; white-space: nowrap; }
     th.col-bud { white-space: normal; min-width: 130px; max-width: 160px; }
     th.col-avg { white-space: normal; min-width: 70px; }
+    .year-totals { display: grid; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); gap: 10px; margin-bottom: 12px; }
+    .year-total { padding: 10px 14px; }
+    .year-total.on { border-color: var(--primary); }
+    .year-total span { display: block; font-size: 0.74rem; font-weight: 500; color: var(--text-secondary); }
+    .year-total strong { display: block; font-size: 1.15rem; font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
+    .year-total strong.neg { color: #b91c1c; }
     td.col-avg { font-weight: 700; }
     .budget-input { width: 96px; padding: 4px 7px; font: inherit; text-align: right; border: 1px solid var(--border); border-radius: 6px; background: var(--surface); }
     .budget-input:focus { border-color: var(--primary); outline: none; box-shadow: 0 0 0 2px rgba(44,85,48,0.12); }
@@ -259,6 +265,12 @@
       {% endif %}
     </div>
 
+    {% if year_totals %}
+    <section class="year-totals" aria-label="Total sales of each year, for the applied filters">
+      {% for y in year_totals %}<div class="card year-total{% if y.selected %} on{% endif %}"><span>Total Sales {{ y.label }}</span><strong{% if y.total < 0 %} class="neg"{% endif %}>{{ y.total|floatformat:2|intcomma }}</strong></div>{% endfor %}
+    </section>
+    {% endif %}
+
     <div class="card table-card">
       <div class="table-wrap">
         <table>
@@ -278,6 +290,15 @@
             </tr>
           </thead>
           <tbody>
+            {% if view == 'amount' and rows %}
+            <tr class="totals">
+              <td class="left" colspan="2">Total (all {{ total_count }} item{{ total_count|pluralize }})</td>
+              {% for v in month_totals %}<td{% if v < 0 %} class="neg"{% endif %}>{{ v|floatformat:2|intcomma }}</td>{% endfor %}
+              <td class="col-tot{% if grand_total < 0 %} neg{% endif %}">{{ grand_total|floatformat:2|intcomma }}</td>
+              <td class="col-trend"></td>
+              <td class="col-bud"></td>
+            </tr>
+            {% endif %}
             {% for r in rows %}
             <tr>
               <td class="left"><a href="#" class="item-code item-open" data-chart="{{ r.chart_json }}" title="Click to see the {% if view == 'price' %}price{% elif view == 'qty' %}sold qty{% else %}sales{% endif %} chart">{{ r.item_code }}</a><span class="item-desc" title="{{ r.description }}">{{ r.description }}</span></td>
@@ -307,7 +328,7 @@
                 {% else %}<span class="zero">&ndash;</span>{% endif %}
               </td>
               {% endif %}
-              {% if view == 'qty' %}{% if r.avg_text %}<td class="col-avg{% if r.avg_qty < 0 %} neg{% endif %}">{{ r.avg_text }}</td>{% else %}<td class="col-avg zero">&ndash;</td>{% endif %}{% endif %}
+              {% if view == 'qty' %}{% if r.avg_text %}<td class="col-avg{% if r.avg_qty < 0 %} neg{% endif %}">{{ r.avg_text }}{% if r.avg_edited %}<span class="budget-status">edited</span>{% endif %}</td>{% else %}<td class="col-avg zero">&ndash;</td>{% endif %}{% endif %}
               {% if plan %}{% if r.variance_text %}<td class="col-avg{% if r.variance < 0 %} neg{% endif %}">{{ r.variance_text }}</td>{% else %}<td class="col-avg zero">&ndash;</td>{% endif %}{% endif %}
               {% if show_cost %}{% if r.current_cost_text %}<td class="col-avg">{{ r.current_cost_text }}</td>{% else %}<td class="col-avg zero">&ndash;</td>{% endif %}
               <td class="col-bud">{% if r.budget_cost_text %}{{ r.budget_cost_text }}{% if r.cost_edited %}<span class="budget-status">edited</span>{% endif %}{% else %}<span class="zero">&ndash;</span>{% endif %}</td>{% endif %}
