@@ -1,0 +1,86 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Import Settings</title>
+  {% include "detailed_purchase_analysis/_import_local_style.html" %}
+  <style>
+    body { max-width: 900px; margin: 0 auto; }
+    .option { display: flex; align-items: center; gap: 10px; padding: 6px 0; font-size: 0.875rem; }
+    .option input { width: 15px; height: 15px; accent-color: #2C5530; }
+    .list { max-height: 360px; overflow: auto; margin: 10px 0 14px; }
+    h2 { font-size: 1rem; margin-bottom: 8px; }
+  </style>
+</head>
+<body>
+  <header class="header">
+    <div>
+      <h1>Import Settings</h1>
+      <p>A purchase counts as Import when its brand and supplier are saved here. Everything else is Local.</p>
+    </div>
+    <a class="btn" href="{% url 'purchase_import_local' %}">Back to Import / Local</a>
+  </header>
+
+  {% for message in messages %}<div class="card pad ok">{{ message }}</div>{% endfor %}
+
+  <div class="card pad">
+    <form class="filters" method="get">
+      <div><label for="brand">Brand</label>
+        <input class="input" id="brand" name="brand" list="brand-list" value="{{ selected_brand }}" placeholder="Type or pick a brand" autocomplete="off" required></div>
+      <datalist id="brand-list">{% for b in brands %}<option value="{{ b }}"></option>{% endfor %}</datalist>
+      <button class="btn btn-primary" type="submit">Show suppliers</button>
+    </form>
+  </div>
+
+  {% if selected_brand %}
+  <div class="card pad">
+    <h2>Suppliers we bought {{ selected_brand }} from</h2>
+    {% if suppliers %}
+    <form method="post">
+      {% csrf_token %}
+      <input type="hidden" name="brand" value="{{ selected_brand }}">
+      <p class="muted">Tick the suppliers whose {{ selected_brand }} purchases are Import.</p>
+      <div class="list">
+        {% for s in suppliers %}
+        <label class="option">
+          <input type="checkbox" name="supplier" value="{{ s.code }}" {% if s.checked %}checked{% endif %}>
+          <span>{{ s.name }} <span class="muted">({{ s.code }} &middot; {{ s.orders }} order{{ s.orders|pluralize }})</span></span>
+        </label>
+        {% endfor %}
+      </div>
+      <button class="btn btn-primary" type="submit">Save</button>
+    </form>
+    {% else %}
+    <p class="muted">No purchases found for this brand. Pick a brand from the list.</p>
+    {% endif %}
+  </div>
+  {% endif %}
+
+  <div class="card scroll">
+    <table>
+      <thead><tr><th class="left">Brand</th><th class="left">Import suppliers</th><th></th></tr></thead>
+      <tbody>
+        {% for brand, names in saved %}
+        <tr>
+          <td class="left">{{ brand }}</td>
+          <td class="left wrap">{{ names|join:", " }}</td>
+          <td>
+            <div class="actions" style="justify-content:flex-end;">
+              <a class="btn btn-small" href="?brand={{ brand|urlencode }}">Edit</a>
+              <form method="post" onsubmit="return confirm('Remove this brand from the import list?');">
+                {% csrf_token %}
+                <input type="hidden" name="brand" value="{{ brand }}">
+                <button class="btn btn-small btn-danger" type="submit" name="action" value="remove">Remove</button>
+              </form>
+            </div>
+          </td>
+        </tr>
+        {% empty %}
+        <tr><td colspan="3" class="empty">Nothing saved yet.</td></tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+</body>
+</html>

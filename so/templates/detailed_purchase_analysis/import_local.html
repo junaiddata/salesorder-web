@@ -1,0 +1,156 @@
+{% load humanize %}
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Monthly Purchase Cost - Import / Local</title>
+  {% include "detailed_purchase_analysis/_import_local_style.html" %}
+  <style>
+    tr.row-all td { font-weight: 700; border-top: 2px solid #e2e8f0; }
+    button.cell { font: inherit; color: #2C5530; font-weight: 600; background: none; border: none; cursor: pointer; }
+    button.cell:hover { text-decoration: underline; }
+    .col-total { border-left: 2px solid #e2e8f0; font-weight: 700; }
+    .modal-bg { position: fixed; inset: 0; background: rgba(15,23,42,0.45); display: none; align-items: center; justify-content: center; padding: 16px; }
+    .modal-bg.active { display: flex; }
+    .modal { background: #fff; border-radius: 12px; width: 100%; max-width: 760px; max-height: 80vh; display: flex; flex-direction: column; }
+    .modal-head { display: flex; justify-content: space-between; align-items: center; padding: 14px 18px; border-bottom: 1px solid #e2e8f0; }
+    .modal-close { border: none; background: none; font-size: 1.4rem; cursor: pointer; }
+    .modal-body { overflow: auto; }
+  </style>
+</head>
+<body>
+  <header class="header">
+    <div>
+      <h1>Monthly Purchase Cost</h1>
+      <p>Total purchase value, Import and Local, month by month &middot; {{ selected_year }}</p>
+    </div>
+    <div class="actions">
+      <a class="btn" href="{% url 'detailed_purchase_analysis_list' %}">Detailed Purchase Analysis</a>
+      <a class="btn" href="{% url 'home' %}">Home</a>
+    </div>
+  </header>
+
+  {% if not show_price %}
+  <div class="card empty">You do not have permission to view purchase prices.</div>
+  {% else %}
+  <nav class="actions tabs">
+    <a class="btn" href="{% url 'detailed_purchase_monthly_cost' %}?year={{ selected_year }}">Item Price</a>
+    <a class="btn btn-primary" href="{% url 'purchase_import_local' %}?year={{ selected_year }}" aria-current="page">Import / Local</a>
+  </nav>
+
+  <div class="card pad">
+    <form class="filters" method="get">
+      <div><label for="f-year">Year</label>
+        <select class="select" id="f-year" name="year">
+          {% for y in years %}<option value="{{ y }}" {% if y == selected_year %}selected{% endif %}>{{ y }}</option>{% endfor %}
+        </select></div>
+      <div><label for="f-status">Status</label>
+        <select class="select" id="f-status" name="status">
+          <option value="">Open and Closed</option>
+          <option value="O" {% if filters.status == 'O' %}selected{% endif %}>Open</option>
+          <option value="C" {% if filters.status == 'C' %}selected{% endif %}>Closed</option>
+        </select></div>
+      <div><label for="f-wh">Warehouse</label>
+        <select class="select" id="f-wh" name="warehouse">
+          <option value="">All</option>
+          {% for w in warehouses %}<option value="{{ w }}" {% if filters.warehouse == w %}selected{% endif %}>{{ w }}</option>{% endfor %}
+        </select></div>
+      <div><label for="f-pur">Purchaser</label>
+        <select class="select" id="f-pur" name="purchaser">
+          <option value="">All</option>
+          {% for p in purchasers %}<option value="{{ p }}" {% if filters.purchaser == p %}selected{% endif %}>{{ p }}</option>{% endfor %}
+        </select></div>
+      <button class="btn btn-primary" type="submit">Apply</button>
+      <a class="btn" href="{% url 'purchase_import_local' %}">Clear</a>
+      <a class="btn" href="?{{ querystring }}{% if querystring %}&{% endif %}export=xlsx">Excel</a>
+      <a class="btn" href="{% url 'purchase_import_settings' %}">Import Settings</a>
+    </form>
+  </div>
+
+  {% if not has_pairs %}
+  <div class="card pad warn">No import brands and suppliers are saved yet, so every purchase shows as Local.
+    <a href="{% url 'purchase_import_settings' %}">Add them in Import Settings</a>.</div>
+  {% endif %}
+
+  <div class="card scroll">
+    <table>
+      <thead><tr><th class="left">Type</th>{% for m in month_names %}<th>{{ m }}</th>{% endfor %}<th class="col-total">Total</th></tr></thead>
+      <tbody>
+        {% for r in summary %}
+        <tr class="row-{{ r.key }}">
+          <td class="left">{{ r.label }}</td>
+          {% for v in r.months %}
+            <td>{% if v %}<button type="button" class="cell" data-kind="{{ r.key }}" data-month="{{ forloop.counter0 }}">{{ v|floatformat:2|intcomma }}</button>{% else %}&ndash;{% endif %}</td>
+          {% endfor %}
+          <td class="col-total">{% if r.total %}<button type="button" class="cell" data-kind="{{ r.key }}" data-month="total">{{ r.total|floatformat:2|intcomma }}</button>{% else %}&ndash;{% endif %}</td>
+        </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+  <p class="muted">Value without VAT; discounts given on a whole order are not deducted. Cancelled orders are not counted.
+    Click a value to see the suppliers and brands behind it.</p>
+  {% if no_brand.total %}
+  <p class="muted">{{ no_brand.total|floatformat:2|intcomma }} of the Local total is for items with no brand in the Item Master, which cannot be matched as Import.</p>
+  {% endif %}
+
+  <table hidden>
+    <tbody id="details">
+      {% for d in details %}
+      <tr data-kind="{{ d.kind }}" data-supplier="{{ d.supplier }}" data-brand="{{ d.brand }}"
+          data-total="{{ d.total|stringformat:'s' }}"
+          data-months="{% for v in d.months %}{{ v|stringformat:'s' }}{% if not forloop.last %},{% endif %}{% endfor %}"></tr>
+      {% endfor %}
+    </tbody>
+  </table>
+  {{ month_names|json_script:"month-names" }}
+
+  <div class="modal-bg" id="modal">
+    <div class="modal" role="dialog" aria-modal="true">
+      <div class="modal-head"><h3 id="modal-title"></h3><button type="button" class="modal-close" id="modal-close" aria-label="Close">&times;</button></div>
+      <div class="modal-body"><table>
+        <thead><tr><th class="left">Supplier</th><th class="left">Brand</th><th class="left">Type</th><th>Value</th></tr></thead>
+        <tbody id="modal-rows"></tbody>
+      </table></div>
+    </div>
+  </div>
+  <script>
+    (function () {
+      var months = JSON.parse(document.getElementById('month-names').textContent);
+      var details = Array.prototype.slice.call(document.querySelectorAll('#details tr'));
+      var modal = document.getElementById('modal');
+      function close() { modal.classList.remove('active'); }
+      function show(kind, month) {
+        var rows = details.map(function (tr) {
+          var d = tr.dataset;
+          return { kind: d.kind, supplier: d.supplier, brand: d.brand,
+                   value: Number(month === 'total' ? d.total : d.months.split(',')[Number(month)]) };
+        }).filter(function (r) { return r.value && (kind === 'all' || r.kind === kind); })
+          .sort(function (a, b) { return b.value - a.value; });
+        var body = document.getElementById('modal-rows');
+        body.textContent = '';
+        rows.forEach(function (r) {
+          var tr = body.insertRow();
+          [r.supplier, r.brand, r.kind === 'import' ? 'Import' : 'Local',
+           r.value.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })].forEach(function (text, i) {
+            var td = tr.insertCell();
+            td.textContent = text;
+            if (i < 3) td.className = 'left wrap';
+          });
+        });
+        document.getElementById('modal-title').textContent =
+          { 'import': 'Import', local: 'Local', all: 'All Purchases' }[kind] + ' - ' + (month === 'total' ? 'Year total' : months[Number(month)]);
+        modal.classList.add('active');
+      }
+      document.querySelectorAll('button.cell').forEach(function (b) {
+        b.addEventListener('click', function () { show(b.dataset.kind, b.dataset.month); });
+      });
+      document.getElementById('modal-close').addEventListener('click', close);
+      modal.addEventListener('click', function (e) { if (e.target === modal) close(); });
+      document.addEventListener('keydown', function (e) { if (e.key === 'Escape') close(); });
+    })();
+  </script>
+  {% endif %}
+</body>
+</html>

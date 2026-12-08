@@ -10,6 +10,7 @@ from . import sap_purchaseorder_views
 from . import sap_purchaseorder_pdf_export
 from . import detailed_purchase_analysis_views
 from . import detailed_purchase_cost_views
+from . import purchase_import_local_views
 from . import item_monthly_sales_views
 from . import item_average_sales_views
 from . import item_monthly_sales_budget
@@ -193,6 +194,8 @@ urlpatterns += [
     path('detailed-purchase-analysis/sync-receive/', detailed_purchase_analysis_views.detailed_purchase_analysis_receive, name='detailed_purchase_analysis_receive'),
     path('detailed-purchase-analysis/', detailed_purchase_analysis_views.detailed_purchase_analysis_list, name='detailed_purchase_analysis_list'),
     path('detailed-purchase-analysis/monthly-cost/', detailed_purchase_cost_views.detailed_purchase_monthly_cost, name='detailed_purchase_monthly_cost'),
+    path('detailed-purchase-analysis/monthly-cost/import-local/', purchase_import_local_views.import_local_report, name='purchase_import_local'),
+    path('detailed-purchase-analysis/monthly-cost/import-local/settings/', purchase_import_local_views.import_settings, name='purchase_import_settings'),
     path('detailed-purchase-analysis/<str:po_number>/',detailed_purchase_analysis_views.detailed_purchase_analysis_detail, name='detailed_purchase_analysis_detail'),
     path('sappurchaseorders/sync-api/', sap_purchaseorder_views.sync_purchaseorders_from_api, name='sync_purchaseorders_api'),
     path('sappurchaseorders/sync-api-receive/', sap_purchaseorder_views.sync_purchaseorders_api_receive, name='sync_purchaseorders_api_receive'),

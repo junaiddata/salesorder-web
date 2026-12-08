@@ -852,6 +852,37 @@ class DetailedPurchaseOrderItem(models.Model):
         return f"{self.purchaseorder.po_number} - {self.description}"
 
 
+class ImportBrandSupplier(models.Model):
+    """
+    A brand + supplier pair whose purchases count as Import on the Monthly Purchase Cost
+    "Import / Local" tab. Every other purchase counts as Local.
+    """
+    brand = models.CharField(max_length=255, help_text="Items.item_firm")
+    supplier_code = models.CharField(max_length=100)
+    supplier_name = models.CharField(max_length=255, blank=True, default='')
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        constraints = [
+            models.UniqueConstraint(fields=['brand', 'supplier_code'], name='uniq_import_brand_supplier'),
+        ]
+        ordering = ['brand', 'supplier_name']
+
+    def __str__(self):
+        return f"{self.brand} - {self.supplier_name or self.supplier_code}"
+
+
+class DetailedPurchaseCancelledPO(models.Model):
+    """
+    PO numbers SAP marks as cancelled (it reports them with status Closed). Kept apart from
+    DetailedPurchaseOrder so the existing Detailed Purchase pages are not affected.
+    """
+    po_number = models.CharField(max_length=100, unique=True)
+
+    def __str__(self):
+        return self.po_number
+
+
 class POReceipt(models.Model):
     """
     Goods-received entry against a SAP PO line (one row per delivery).

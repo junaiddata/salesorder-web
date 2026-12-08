@@ -11,7 +11,7 @@ from decimal import Decimal
 
 from django.db import transaction
 
-from .models import DetailedPurchaseOrder, DetailedPurchaseOrderItem
+from .models import DetailedPurchaseCancelledPO, DetailedPurchaseOrder, DetailedPurchaseOrderItem
 
 logger = logging.getLogger(__name__)
 
@@ -95,6 +95,7 @@ def map_api_purchaseorder(api_order: dict) -> dict:
         'vat_sum': api_order.get('VatSum', 0) or 0,
         'total_discount': api_order.get('TotalDiscount', 0) or 0,
         'status': status,
+        'cancelled': api_order.get('Cancelled') == 'tYES',
         'closing_remarks': closing_remarks,
         'items': items,
     }
@@ -134,6 +135,13 @@ def save_detailed_purchaseorders(purchase_orders: list) -> dict:
             }
             po, created = DetailedPurchaseOrder.objects.update_or_create(po_number=po_no, defaults=defaults)
             stats['created' if created else 'updated'] += 1
+
+            # a sync script that does not send the flag leaves the saved value as it is
+            if 'cancelled' in mapped:
+                if mapped['cancelled']:
+                    DetailedPurchaseCancelledPO.objects.get_or_create(po_number=po_no)
+                else:
+                    DetailedPurchaseCancelledPO.objects.filter(po_number=po_no).delete()
 
             po.items.all().delete()
             items = [

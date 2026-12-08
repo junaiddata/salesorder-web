@@ -140,6 +140,13 @@
       </div>
     </header>
 
+    {% if show_price %}
+    <nav class="header-actions" style="margin-bottom:16px;">
+      <a class="btn btn-primary" href="{% url 'detailed_purchase_monthly_cost' %}" aria-current="page">Item Price</a>
+      <a class="btn btn-secondary" href="{% url 'purchase_import_local' %}?year={{ selected_year }}">Import / Local</a>
+    </nav>
+    {% endif %}
+
     {% if not show_price %}
     <div class="card"><div class="empty-state">You do not have permission to view purchase prices.</div></div>
     {% else %}
