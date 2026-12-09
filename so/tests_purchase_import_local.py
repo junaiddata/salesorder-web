@@ -85,3 +85,17 @@ class ImportLocalPurchaseTests(TestCase):
         self.assertIn('spreadsheetml', response['Content-Type'])
         page = self.client.get(reverse('detailed_purchase_monthly_cost'), {'year': 2026})
         self.assertContains(page, reverse('purchase_import_local'))
+
+    def test_saved_list_is_paged(self):
+        for i in range(12):
+            ImportBrandSupplier.objects.create(brand=f'Brand {i:02d}', supplier_code='V1', supplier_name='Supplier V1')
+        url = reverse('purchase_import_settings')
+        first = self.client.get(url, {'page_size': 5})
+        self.assertEqual(first.context['saved_count'], 12)
+        self.assertEqual([b for b, _ in first.context['page_obj']], [f'Brand {i:02d}' for i in range(5)])
+        last = self.client.get(url, {'page_size': 5, 'page': 3})
+        self.assertEqual(len(last.context['page_obj']), 2)
+        # removing keeps the user on the same page, and a page that no longer exists falls back to the last one
+        response = self.client.post(url, {'brand': 'Brand 10', 'action': 'remove', 'page': 3, 'page_size': 5})
+        self.assertRedirects(response, f'{url}?page=3&page_size=5')
+        self.assertEqual(self.client.get(url, {'page_size': 5, 'page': 9}).context['page_obj'].number, 3)

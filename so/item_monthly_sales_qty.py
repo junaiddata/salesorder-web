@@ -17,26 +17,44 @@ Kept apart from the Sales Amount / Unit Price code. Budget saving is in item_mon
     Admins also get Current Cost and Purchase Cost 2027 there: the figures and the saved costs of the Item
     Average Sales page, view only here (a cost is changed on that page). Their PDF is A3, A4 cannot hold the
     two extra columns.
+  * Only an admin (Role = Admin, or a superuser) can open the 2027 tab, its downloads included; anyone else
+    asking for ?view=2027 is sent to the Sold Qty tab and the tab is not offered to them.
   * Excel / PDF of the 2027 tab can be limited to some fields (?col=..., Item Code is always there) and can end
     with a totals row (?totals=1): months and quantities, not unit costs. The totals cover every matching item,
     also those a PDF without a brand filter does not list. Without these parameters every field is exported and
     there is no totals row. The Sold Qty tab always exports everything.
+  * The 2027 tab also has "Last Month Avg Selling Price": the average price (weighted by qty) of the last month of
+    the newest Item Average Sales year having a selling price, within the same store / salesman filters and user
+    scope. An admin can type a price instead: it is the "Avg Selling Price 2027" of Item Average Sales
+    (ItemAveragePrice, saved through that page's endpoint), so a change on either page shows on both.
+  * Closing Stock 2026 (ItemClosingStock): a company-wide quantity per item that an admin types on the 2027 tab,
+    empty until then (an empty box and a typed 0 differ). Only recorded, no calculation uses it. A PDF without a
+    brand filter also lists items that have one.
+  * Instead of the Proposed Budget Qty column (which stays on the Sold Qty tab, its saved quantities untouched) the
+    2027 tab has two Proposed Sales Budget 2027 columns: Total Qty x Last Month Avg Selling Price and
+    Avg Qty (3 yrs) x Last Month Avg Selling Price (the Budget Amount 2027 of Item Average Sales), each rounded to
+    cents, blank without a price (or without sales / an average). Their totals, over every matching item, are
+    shown above the table and can end the downloads.
 """
+import calendar
 import json
-from decimal import Decimal
+from decimal import ROUND_HALF_UP, Decimal
 from io import BytesIO
 from xml.sax.saxutils import escape
 
+from django.contrib.auth.decorators import login_required
 from django.core.paginator import Paginator
 from django.db.models import Sum
-from django.http import HttpResponse
+from django.http import HttpResponse, JsonResponse
 from django.shortcuts import render
 from django.utils import timezone
+from django.views.decorators.http import require_POST
 
 from .brandwise_sales_analysis_views import MONTH_NAMES_SHORT
-from .item_monthly_sales_budget import BUDGET_YEAR, LABELS, add_budget_cells, budgets_for, can_edit_budget
+from .item_monthly_sales_budget import (BUDGET_YEAR, LABELS, _item_exists, add_budget_cells, budgets_for,
+                                        can_edit_budget, parse_budget_value)
 from .item_monthly_sales_export import MONTHS, PDF_ROW_LIMIT
-from .models import Items
+from .models import ItemClosingStock, Items
 
 BUDGET_LABEL = LABELS['qty']
 COST_LABELS = ['Current Cost', f'Purchase Cost {BUDGET_YEAR}']
@@ -44,6 +62,11 @@ AVG_LABEL = 'Avg Qty (3 yrs)'
 PLAN_VIEW = str(BUDGET_YEAR)     # ?view=2027
 PLAN_YEAR = 2025                 # the sales year it shows
 ZERO = Decimal('0')
+
+
+def can_open_plan_tab(user):
+    """The 2027 tab is for admins only (for now)."""
+    return user.is_superuser or can_edit_budget(user)
 
 
 def _qty_text(v):
@@ -86,6 +109,84 @@ def add_variance(rows):
     """Set r['variance'] = Avg Qty - Total Qty on rows that went through add_average_qty."""
     for r in rows:
         r['variance'] = None if r['avg_qty'] is None else r['avg_qty'] - r['total']
+
+
+def add_selling_prices(request, rows, only_these=False):
+    """Set on each row: price_default (Last Month Avg of the newest Item Average Sales year), price_month,
+    budget_price (the price an admin typed, else price_default) and price_edited."""
+    # imported here: item_average_sales_views imports this module
+    from .item_average_sales_views import YEARS, _last_month_prices, _price_sums, _year_filters
+    from .models import ItemAveragePrice
+
+    invoices = _year_filters(request, YEARS[-1])['inv_items_all']
+    if only_these:      # one page of items: no need to add up the whole year
+        invoices = invoices.filter(item_code__in=[r['item_code'] for r in rows])
+    last = _last_month_prices(_price_sums(invoices))
+    saved = dict(ItemAveragePrice.objects.filter(year=BUDGET_YEAR).values_list('item_code', 'price'))
+    for r in rows:
+        month, price = last.get(r['item_code'], (None, None))
+        r['price_default'] = price
+        r['price_month'] = calendar.month_abbr[month] if month else ''
+        r['price_edited'] = r['item_code'] in saved
+        r['budget_price'] = saved[r['item_code']] if r['price_edited'] else price
+
+
+def add_closing_stock(rows):
+    """Set r['closing_stock'] (the quantity an admin typed, else None) on each row."""
+    saved = dict(ItemClosingStock.objects.filter(year=CLOSING_YEAR).values_list('item_code', 'qty'))
+    for r in rows:
+        r['closing_stock'] = saved.get(r['item_code'])
+
+
+def _plain_qty(v):
+    """150.00 -> '150', 12.50 -> '12.5': what the box shows."""
+    s = f'{v:f}'
+    return s.rstrip('0').rstrip('.') if '.' in s else s
+
+
+@login_required
+@require_POST
+def save_closing_stock(request):
+    """POST item + stock. An empty stock removes the saved one (nothing entered)."""
+    if not can_edit_budget(request.user):
+        return JsonResponse({'ok': False, 'error': 'Only an admin can change the closing stock.'}, status=403)
+    code = request.POST.get('item', '').strip()
+    if not code or len(code) > 100 or 'stock' not in request.POST:
+        return JsonResponse({'ok': False, 'error': 'Bad request.'}, status=400)
+    try:
+        qty = parse_budget_value('unit_price', request.POST['stock'])    # 0 or more, up to 2 decimals
+    except ValueError as exc:
+        return JsonResponse({'ok': False, 'error': str(exc)}, status=400)
+    if qty is None:
+        ItemClosingStock.objects.filter(item_code=code, year=CLOSING_YEAR).delete()
+    else:
+        if not _item_exists(code):
+            return JsonResponse({'ok': False, 'error': 'Unknown item.'}, status=400)
+        ItemClosingStock.objects.update_or_create(
+            item_code=code, year=CLOSING_YEAR, defaults={'qty': qty, 'updated_by': request.user})
+    return JsonResponse({'ok': True, 'stock': None if qty is None else str(qty)})
+
+
+def add_sales_budgets(rows):
+    """Set r['sales_total'] = Total Qty x price and r['sales_avg'] = Avg Qty x price, on rows that went through
+    add_average_qty and add_selling_prices. None without a price (sales_total: or without sales, sales_avg: or without an average)."""
+    cent = Decimal('0.01')
+    for r in rows:
+        price = r['budget_price']
+        r['sales_total'] = (None if price is None or not r['sold']
+                            else (r['total'] * price).quantize(cent, rounding=ROUND_HALF_UP))
+        r['sales_avg'] = (None if price is None or r['avg_qty'] is None
+                          else (r['avg_qty'] * price).quantize(cent, rounding=ROUND_HALF_UP))
+
+
+def _sales_boxes(values):
+    """The two totals above the table: id, label, exact value for the script, text, negative?"""
+    boxes = []
+    for key, box_id in zip(SALES_KEYS, ('sales-total-box', 'sales-avg-box')):
+        v = values[key]
+        boxes.append({'id': box_id, 'label': f'Total {SALES_LABELS[key]}', 'data': f'{v or ZERO:.2f}',
+                      'text': '' if v is None else f'{v:,.2f}', 'neg': v is not None and v < 0})
+    return boxes
 
 
 def _cost_text(v):
@@ -158,12 +259,18 @@ def build_rows(f):
 
 MONTH_KEYS = tuple(f'm{n}' for n in range(1, 13))
 COST_FIELDS = ('current_cost', 'budget_cost')
+PRICE_LABEL = 'Last Month Avg Selling Price'
+CLOSING_YEAR = 2026
+CLOSING_LABEL = f'Closing Stock {CLOSING_YEAR}'
+SALES_KEYS = ('sales_total', 'sales_avg')
+SALES_LABELS = {'sales_total': f'Proposed Sales Budget {BUDGET_YEAR} (Total Qty x Price)',
+                'sales_avg': f'Proposed Sales Budget {BUDGET_YEAR} (Avg Qty x Price)'}
 
 
 def _all_fields(plan, show_cost):
     """The fields of the exports after Item Code, in table order."""
-    return (('description', 'brand') + MONTH_KEYS + ('total', 'avg_qty') + (('variance',) if plan else ())
-            + (COST_FIELDS if show_cost else ()) + ('budget',))
+    return (('description', 'brand') + MONTH_KEYS + ('total', 'avg_qty') + (('variance', 'budget_price') if plan else ())
+            + (COST_FIELDS if show_cost else ()) + ((SALES_KEYS + ('closing_stock',)) if plan else ('budget',)))
 
 
 def _export_fields(wanted, plan, show_cost):
@@ -177,7 +284,8 @@ def _labels():
     """{field: heading} of the Excel file and of the popup."""
     labels = dict(zip(MONTH_KEYS, MONTHS))
     labels.update(description='Description', brand='Brand', total='Total Qty', avg_qty=AVG_LABEL,
-                  variance='Variance', budget=BUDGET_LABEL)
+                  variance='Variance', budget_price=PRICE_LABEL, closing_stock=CLOSING_LABEL, budget=BUDGET_LABEL,
+                  **SALES_LABELS)
     labels.update(zip(COST_FIELDS, COST_LABELS))
     return labels
 
@@ -190,10 +298,11 @@ def _field_groups(show_cost):
         return name, [(k, labels[k]) for k in keys], keys == MONTH_KEYS
 
     groups = [group('Item details', ('description', 'brand')), group('Months', MONTH_KEYS),
-              group('Quantities', ('total', 'avg_qty', 'variance'))]
+              group('Quantities', ('total', 'avg_qty', 'variance')),
+              group('Selling price', ('budget_price',))]
     if show_cost:
         groups.append(group('Purchase cost', COST_FIELDS))
-    return groups + [group('Budget', ('budget',))]
+    return groups + [group('Sales budget', SALES_KEYS), group('Closing stock', ('closing_stock',))]
 
 
 def total_values(rows):
@@ -203,6 +312,10 @@ def total_values(rows):
     for key in ('avg_qty', 'variance', 'budget'):
         found = [r[key] for r in rows if r[key] is not None]
         values[key] = sum(found) if found else None
+    if rows and 'sales_total' in rows[0]:          # the 2027 tab
+        for key in SALES_KEYS + ('closing_stock',):
+            found = [r[key] for r in rows if r[key] is not None]
+            values[key] = sum(found) if found else None
     return values
 
 
@@ -227,12 +340,19 @@ def qty_view(request, f, page_size, export, plan=False):
             add_variance(rows)
             if show_cost:
                 add_cost_columns(rows)
+            if plan:
+                add_selling_prices(request, rows)
+                add_sales_budgets(rows)
+                add_closing_stock(rows)
             totals = total_values(rows) if with_totals and rows else None
             return xlsx_response(rows, year, filter_lines, plan, show_cost, wanted, totals)
         matching = rows
+        if plan:
+            add_closing_stock(matching)
         if not f['brand_filter']:
-            rows = [r for r in rows if r['sold'] or r['budget'] is not None]
-            filter_lines.append(('Items listed', 'with sales or a budget (select a brand to list all its items)'))
+            rows = [r for r in rows if r['sold'] or r['budget'] is not None or r.get('closing_stock') is not None]
+            filter_lines.append(('Items listed', 'with sales, a budget or a closing stock '
+                                                 '(select a brand to list all its items)'))
         if len(rows) > PDF_ROW_LIMIT:
             return HttpResponse(
                 f'{len(rows)} items are too many for one PDF (max {PDF_ROW_LIMIT}). '
@@ -243,18 +363,31 @@ def qty_view(request, f, page_size, export, plan=False):
         add_variance(counted)
         if show_cost:
             add_cost_columns(rows)
+        if plan:
+            add_selling_prices(request, counted)
+            add_sales_budgets(counted)
         totals = total_values(matching) if with_totals and rows else None
-        if totals and len(matching) > len(rows) and any(r['avg_qty'] and not (r['sold'] or r['budget'] is not None)
-                                                        for r in matching):
-            filter_lines.append(('Totals', 'include items not listed (no sales in this year and no budget)'))
+        if totals and len(matching) > len(rows) and any(
+                r['avg_qty'] and not (r['sold'] or r['budget'] is not None or r.get('closing_stock') is not None)
+                for r in matching):
+            filter_lines.append(('Totals', 'include items not listed (no sales this year, no budget, no closing stock)'))
         return pdf_response(rows, year, filter_lines, plan, show_cost, wanted, totals)
 
     paginator = Paginator(rows, page_size)
     page_obj = paginator.get_page(request.GET.get('page'))
     page_rows = list(page_obj.object_list)
     add_budget_cells(page_rows, 'qty')
-    add_average_qty(request, page_rows)
-    add_variance(page_rows)
+    sales_boxes = []
+    if plan:      # the totals above the table cover every matching item, so every row is worked out
+        add_average_qty(request, rows)
+        add_variance(rows)
+        add_selling_prices(request, rows)
+        add_sales_budgets(rows)
+        add_closing_stock(rows)
+        sales_boxes = _sales_boxes(total_values(rows))
+    else:
+        add_average_qty(request, page_rows)
+        add_variance(page_rows)
     if show_cost:
         add_cost_columns(page_rows)
     for it in page_rows:
@@ -262,6 +395,15 @@ def qty_view(request, f, page_size, export, plan=False):
         it['total_text'] = _qty_text(it['total'])
         it['avg_text'] = '' if it['avg_qty'] is None else _qty_text(it['avg_qty'])
         it['variance_text'] = '' if it['variance'] is None else _qty_text(it['variance'])
+        if plan:
+            it['price_text'] = _cost_text(it['budget_price'])
+            # exact quantities for the script that works the two amounts out while a price is typed
+            it['total_attr'] = f"{it['total']:f}" if it['sold'] else ''
+            it['avg_attr'] = '' if it['avg_qty'] is None else f"{it['avg_qty']:f}"
+            it['closing_input'] = '' if it['closing_stock'] is None else _plain_qty(it['closing_stock'])
+            it['closing_text'] = '' if it['closing_stock'] is None else _qty_text(it['closing_stock'])
+            for key in SALES_KEYS:
+                it[key + '_text'] = '' if it[key] is None else f'{it[key]:,.2f}'
         if show_cost:
             it['current_cost_text'] = _cost_text(it['current_cost'])
             it['budget_cost_text'] = _cost_text(it['budget_cost'])
@@ -289,7 +431,8 @@ def qty_view(request, f, page_size, export, plan=False):
         'filters': {'q': f['q'], 'brand_filter': f['brand_filter'], 'salesman_filter': f['salesman_filter'],
                     'store': f['store'], 'page_size': page_size},
         'budget_label': BUDGET_LABEL, 'budget_field': 'qty', 'avg_label': AVG_LABEL,
-        'export_groups': _field_groups(show_cost) if plan else [],
+        'export_groups': _field_groups(show_cost) if plan else [], 'price_year': YEAR_OF_PRICE(),
+        'budget_year': BUDGET_YEAR, 'closing_year': CLOSING_YEAR, 'sales_boxes': sales_boxes, 'can_open_plan': can_open_plan_tab(request.user),
         'can_edit_budget': can_edit_budget(request.user),
     })
 
@@ -323,6 +466,9 @@ def xlsx_response(rows, year, filter_lines, plan=False, show_cost=False, wanted=
         if key not in column_of or v is None:
             return None
         cell = ws.cell(row=row, column=column_of[key])
+        if key in SALES_KEYS:          # amounts: always two decimals
+            cell.value, cell.number_format = float(v), '#,##0.00;[Red]-#,##0.00'
+            return cell
         whole = v == int(v)
         cell.value = int(v) if whole else float(v)
         cell.number_format = '#,##0;[Red]-#,##0' if whole else '#,##0.00;[Red]-#,##0.00'
@@ -345,14 +491,22 @@ def xlsx_response(rows, year, filter_lines, plan=False, show_cost=False, wanted=
             average.number_format = '#,##0.00 "(edited)"'
         if plan:
             put_qty(n, 'variance', r['variance'])
+            put_qty(n, 'closing_stock', r['closing_stock'])
+        if plan and 'budget_price' in column_of and r['budget_price'] is not None:
+            price = ws.cell(row=n, column=column_of['budget_price'], value=float(r['budget_price']))
+            note = 'edited' if r['price_edited'] else r['price_month']
+            price.number_format = f'#,##0.00 "({note})"' if note else '#,##0.00'
         for key in COST_FIELDS:
             if key in column_of and r[key] is not None:
                 cost = ws.cell(row=n, column=column_of[key], value=float(r[key]))
                 cost.number_format = '#,##0.00 "(edited)"' if key == 'budget_cost' and r['cost_edited'] else '#,##0.00'
         put_qty(n, 'budget', r['budget'])
+        for key in SALES_KEYS:
+            put_qty(n, key, r.get(key))
 
     widths = {'item_code': 14, 'description': 46, 'brand': 22, 'total': 14, 'avg_qty': 17, 'variance': 14,
-              'current_cost': 16, 'budget_cost': 19, 'budget': 24}
+              'budget_price': 17, 'closing_stock': 16, 'current_cost': 16, 'budget_cost': 19, 'budget': 24,
+              'sales_total': 28, 'sales_avg': 28}
     for column, key in enumerate(keys, start=1):
         ws.column_dimensions[get_column_letter(column)].width = widths.get(key, 11)      # 11: the months
     ws.row_dimensions[1].height = 24
@@ -381,6 +535,16 @@ def xlsx_response(rows, year, filter_lines, plan=False, show_cost=False, wanted=
                                 'quantity typed on that page (marked edited)'])
     if 'variance' in column_of:
         info.append(['Variance', f'{AVG_LABEL} - Total Qty'])
+    if 'closing_stock' in column_of:
+        info.append([CLOSING_LABEL, 'Quantity typed by an admin on the 2027 tab (empty = nothing entered)'])
+    for key, rule in (('sales_total', 'Total Qty x Last Month Avg Selling Price'),
+                      ('sales_avg', f'{AVG_LABEL} x Last Month Avg Selling Price')):
+        if key in column_of:
+            info.append([SALES_LABELS[key], rule])
+    if 'budget_price' in column_of:
+        info.append([PRICE_LABEL, 'Average selling price (weighted by qty) of the last month with a sale in '
+                                  f'{YEAR_OF_PRICE()}, or the price an admin typed (marked edited), the same figure as '
+                                  f'Avg Selling Price {BUDGET_YEAR} on Item Average Sales'])
     if set(COST_FIELDS) & set(column_of):
         info.append(['Costs', f'Current Cost = the Item Master cost at the time of export. {COST_LABELS[1]} = '
                               'that cost unless an admin typed one (marked edited).'])
@@ -399,11 +563,22 @@ def _pdf_layout(fields, plan, show_cost):
     from reportlab.lib.units import mm
 
     complete = fields == _all_fields(plan, show_cost)
-    page = landscape(A3 if complete and show_cost else A4)
-    width_of = dict(brand=21, total=16, avg_qty=16, variance=16, current_cost=20, budget_cost=22, budget=20)
-    month = 16 if complete and show_cost else 13 if plan else 13.5
-    others = [width_of.get(key, month) * mm for key in fields if key != 'description']
-    if complete:      # every field: the item takes what is left
+    page = landscape(A4)
+    width_of = dict(brand=21, total=16, avg_qty=16, variance=16, closing_stock=16, budget_price=16, current_cost=20, budget_cost=22,
+                    budget=20, sales_total=24, sales_avg=24)
+
+    def others_for(month, **narrower):
+        widths = dict(width_of, **narrower)
+        return [widths.get(key, month) * mm for key in fields if key != 'description']
+
+    month = 13 if plan else 13.5
+    others = others_for(month)
+    if complete:      # every field: the item takes what is left, on A3 when even narrow columns leave it too little
+        if plan:
+            others = others_for(12, brand=20, budget_price=15)
+            if page[0] - 16 * mm - sum(others) < 34 * mm:
+                page = landscape(A3)
+                others = others_for(14)
         return page, [page[0] - 16 * mm - sum(others)] + others
     # chosen fields: A4 when they fit, else A3; spare room widens every column
     item_min, item_wanted = (34 * mm, 55 * mm) if 'description' in fields else (24 * mm, 30 * mm)
@@ -434,12 +609,18 @@ def pdf_response(rows, year, filter_lines, plan=False, show_cost=False, wanted=(
             return '-'
         return f'<font color="#b91c1c">{_qty_text(v)}</font>' if v < 0 else _qty_text(v)
 
+    def money(v):
+        return f'<font color="#b91c1c">{v:,.2f}</font>' if v < 0 else f'{v:,.2f}'
+
     fields = _export_fields(wanted, plan, show_cost)
     columns = tuple(k for k in fields if k != 'description')      # the description sits under the item code
     heads = dict(zip(MONTH_KEYS, MONTHS))
     heads.update(brand='Brand', total='Total Qty', avg_qty='Avg Qty<br/>(3 yrs)', variance='Variance',
+                 budget_price='Last Month Avg<br/>Selling Price', closing_stock=f'Closing<br/>Stock {CLOSING_YEAR}',
                  current_cost='Current<br/>Cost', budget_cost=f'Purchase<br/>Cost {BUDGET_YEAR}',
-                 budget=f'Proposed<br/>Budget Qty {BUDGET_YEAR}')
+                 budget=f'Proposed<br/>Budget Qty {BUDGET_YEAR}',
+                 sales_total=f'Proposed Sales<br/>Budget {BUDGET_YEAR}<br/>(Total Qty x Price)',
+                 sales_avg=f'Proposed Sales<br/>Budget {BUDGET_YEAR}<br/>(Avg Qty x Price)')
     head = ['Item'] + [heads[k] for k in columns]
     data = [[Paragraph(h, hcell if h in ('Item', 'Brand') else hcell_r) for h in head]]
 
@@ -455,8 +636,16 @@ def pdf_response(rows, year, filter_lines, plan=False, show_cost=False, wanted=(
             text += '<br/>(edited)' if r['avg_edited'] else ''
         elif key == 'variance':
             text = '-' if r['variance'] is None else qty(r['variance']) if r['variance'] else '0'
+        elif key == 'budget_price':
+            text = _cost_text(r['budget_price']) or '-'
+            if r['budget_price'] is not None and (r['price_edited'] or r['price_month']):
+                text += f"<br/>({'edited' if r['price_edited'] else r['price_month']})"
         elif key in COST_FIELDS:
             text = _cost_text(r[key]) or '-'
+        elif key in SALES_KEYS:
+            text = '-' if r[key] is None else money(r[key])
+        elif key == 'closing_stock':
+            text = '-' if r['closing_stock'] is None else _qty_text(r['closing_stock'])
         else:
             text = '-' if r['budget'] is None else _qty_text(r['budget'])
         return Paragraph(text, num)
@@ -474,7 +663,7 @@ def pdf_response(rows, year, filter_lines, plan=False, show_cost=False, wanted=(
         line = [Paragraph('Total', bold)]
         for key in columns:
             value = totals.get(key)
-            text = '' if value is None else qty(value) if value else '0'
+            text = ('' if value is None else money(value) if key in SALES_KEYS else qty(value) if value else '0')
             line.append(Paragraph(text, bold_num))
         data.append(line)
 
@@ -507,6 +696,13 @@ def pdf_response(rows, year, filter_lines, plan=False, show_cost=False, wanted=(
                Paragraph(f'Sold quantity (invoices less returns). {BUDGET_LABEL} is a company-wide quantity.', cell),
                Paragraph(escape(sub), cell), Spacer(1, 3 * mm), table], onFirstPage=footer, onLaterPages=footer)
     return _download(buf, 'application/pdf', year, 'pdf', plan)
+
+
+def YEAR_OF_PRICE():
+    """The year of the default Last Month Avg Selling Price, for the notes."""
+    from .item_average_sales_views import YEARS
+
+    return YEARS[-1]
 
 
 def _download(buf, content_type, year, ext, plan=False):

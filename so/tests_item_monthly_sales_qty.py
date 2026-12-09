@@ -8,7 +8,7 @@ from django.test import Client, TestCase, override_settings
 from django.urls import reverse
 from openpyxl import load_workbook
 
-from .models import (ItemBudget, Items, Role, SAPARCreditMemo, SAPARCreditMemoItem, SAPARInvoice,
+from .models import (ItemBudget, ItemClosingStock, Items, Role, SAPARCreditMemo, SAPARCreditMemoItem, SAPARInvoice,
                      SAPARInvoiceItem)
 
 PAGE = reverse('item_monthly_sales')
@@ -203,10 +203,27 @@ class SoldQtyTests(TestCase):
         self.sale_2025()
         rows = self.client.get(PAGE, {'view': '2027', 'brand': 'ZED'}).context['rows']
         self.assertEqual([r['item_code'] for r in rows], ['B1'])
-        self.client.force_login(self.salesman)
-        resp = self.client.get(PAGE, {'view': '2027'})
-        self.assertEqual({r['item_code']: r['total'] for r in resp.context['rows'] if r['sold']}, {'A1': D(90)})
-        self.assertNotIn('class="budget-input"', resp.content.decode())
+
+    def test_2027_tab_is_for_admins_only(self):
+        self.sale_2025()
+        self.assertIn('class="on">Proposed Qty for 2027</a>', self.client.get(PAGE, {'view': '2027'}).content.decode())
+        self.client.force_login(self.salesman)                       # anyone else is sent to the Sold Qty tab
+        for params, location in (({'view': '2027'}, '?view=qty'),
+                                 ({'view': '2027', 'export': 'xlsx'}, '?view=qty'),
+                                 ({'view': '2027', 'export': 'pdf', 'col': 'brand', 'totals': '1', 'brand': 'ACME'},
+                                  '?brand=ACME&view=qty')):
+            resp = self.client.get(PAGE, params)
+            self.assertEqual((resp.status_code, resp['Location']), (302, PAGE + location), params)
+        resp = self.client.get(PAGE, {'view': '2027'}, follow=True)
+        self.assertEqual(resp.status_code, 200)
+        self.assertFalse(resp.context['plan'])
+        for view in ('', 'amount', 'price', 'qty'):
+            html = self.client.get(PAGE, {'view': view}).content.decode()
+            self.assertNotIn('Proposed Qty for 2027', html, view)              # the tab is not offered
+            self.assertIn('Sold Qty', html, view)
+        self.assertEqual(self.client.get(PAGE, {'view': 'qty'}).status_code, 200)
+        self.client.force_login(self.root)                           # a superuser is an admin here too
+        self.assertEqual(self.client.get(PAGE, {'view': '2027'}).status_code, 200)
 
     def test_2027_tab_excel_and_pdf(self):
         from pypdf import PdfReader
@@ -215,11 +232,13 @@ class SoldQtyTests(TestCase):
         self.assertIn('item_monthly_2027_plan_sales_2025_', resp['Content-Disposition'])
         sheet = list(load_workbook(io.BytesIO(resp.content)).worksheets[0].iter_rows(values_only=True))
         self.assertEqual((sheet[0][3], sheet[0][15]), ('Jan', 'Total Qty'))
-        self.assertEqual(sheet[0][16:], ('Avg Qty (3 yrs)', 'Variance', 'Current Cost', 'Purchase Cost 2027',
-                                         'Proposed Budget Qty 2027'))
+        self.assertEqual(sheet[0][16:], ('Avg Qty (3 yrs)', 'Variance',
+                                         'Last Month Avg Selling Price', 'Current Cost',
+                                         'Purchase Cost 2027', 'Proposed Sales Budget 2027 (Total Qty x Price)',
+                                         'Proposed Sales Budget 2027 (Avg Qty x Price)', 'Closing Stock 2026'))
         by_code = {r[0]: r for r in sheet[1:]}
-        self.assertEqual(by_code['A1'][15:], (90, 34.33, -55.67, None, None, None))
-        self.assertEqual(by_code['C1'][15:], (None, None, None, None, None, None))
+        self.assertEqual(by_code['A1'][15:], (90, 34.33, -55.67, 2, None, None, 180, 68.66, None))
+        self.assertEqual(by_code['C1'][15:], (None,) * 9)
         self.assertEqual({r[0]: r[15] for r in sheet[1:]}['A1'], 90)
         resp = self.client.get(PAGE, {'view': '2027', 'export': 'pdf'})
         text = ' '.join(' '.join(p.extract_text() for p in PdfReader(io.BytesIO(resp.content)).pages).split())
@@ -250,8 +269,8 @@ class SoldQtyTests(TestCase):
         resp = self.client.get(PAGE, {'view': '2027', 'export': 'pdf', 'brand': 'ZED'})
         self.assertIn('33.33', PdfReader(io.BytesIO(resp.content)).pages[0].extract_text())
         sheet = load_workbook(io.BytesIO(self.client.get(PAGE, {'view': '2027', 'export': 'xlsx'}).content))
-        budget = {r[0].value: r[20].value for r in sheet.worksheets[0].iter_rows(min_row=2)}
-        self.assertEqual(budget['C1'], 40)
+        self.assertNotIn('Proposed Budget Qty 2027', [c.value for c in sheet.worksheets[0][1]])    # not on this tab
+        self.assertEqual({r[0]: r[-1] for r in self.excel()[1:]}['C1'], 40)                       # but kept on Sold Qty
 
     def test_costs_on_the_2027_tab(self):
         from pypdf import PdfReader
@@ -268,7 +287,7 @@ class SoldQtyTests(TestCase):
         self.assertEqual((rows['C1']['budget_cost'], rows['B1']['budget_cost']), (D('3.25'), None))
         html = resp.content.decode()
         self.assertIn('12.00<span class="budget-status">edited</span>', html)      # view only here
-        self.assertEqual(html.count('class="budget-input"'), 3)                    # the budget qty boxes
+        self.assertEqual((html.count('data-field="qty"'), html.count('data-field="price"')), (0, 3))
         self.assertNotIn('cost-input', html)
         self.assertNotIn(save_cost, html)
         self.client.post(save_cost, {'item': 'A1', 'cost': '13'})                  # follows Item Average Sales
@@ -283,8 +302,8 @@ class SoldQtyTests(TestCase):
         self.assertEqual(average['A1']['budget_cost'], D('12.00'))
         ws = load_workbook(io.BytesIO(self.client.get(PAGE, {'view': '2027', 'export': 'xlsx'}).content)).worksheets[0]
         by_code = {r[0].value: r for r in ws.iter_rows(min_row=2)}
-        self.assertEqual([c.value for c in by_code['A1'][18:]], [11.5, 12, 500])
-        self.assertIn('(edited)', by_code['A1'][19].number_format)
+        self.assertEqual([c.value for c in by_code['A1'][19:]], [11.5, 12, 180, 68.66, None])
+        self.assertIn('(edited)', by_code['A1'][20].number_format)
         pdf = PdfReader(io.BytesIO(self.client.get(PAGE, {'view': '2027', 'export': 'pdf'}).content))
         self.assertGreater(float(pdf.pages[0].mediabox.width), 1100)    # A3
         text = ' '.join(' '.join(p.extract_text() for p in pdf.pages).split())
@@ -297,11 +316,11 @@ class SoldQtyTests(TestCase):
             self.assertNotIn('Current<br>Cost', html, view)
             self.assertNotIn(save_cost, html, view)
 
-    def test_costs_on_the_2027_tab_are_for_admins_only(self):
+    def test_costs_on_the_2027_tab_are_for_role_admins_only(self):
         from pypdf import PdfReader
         self.sale_2025()
         Items.objects.filter(item_code='A1').update(item_cost=11.57)
-        self.client.force_login(self.salesman)
+        self.client.force_login(self.root)       # may open the tab, but has no Role = Admin
         resp = self.client.get(PAGE, {'view': '2027'})
         self.assertNotIn('current_cost', resp.context['rows'][0])
         html = resp.content.decode()
@@ -311,7 +330,7 @@ class SoldQtyTests(TestCase):
         cells = [str(c.value) for s in ws for row in s.iter_rows() for c in row]
         self.assertFalse([v for v in cells if 'Cost' in v or '11.57' in v])
         pdf = PdfReader(io.BytesIO(self.client.get(PAGE, {'view': '2027', 'export': 'pdf'}).content))
-        self.assertLess(float(pdf.pages[0].mediabox.width), 900)        # still A4
+        self.assertGreater(float(pdf.pages[0].mediabox.width), 1100)    # A3: the two sales budgets need the room
         text = '\n'.join(p.extract_text() for p in pdf.pages)
         self.assertNotIn('Cost', text)
         self.assertNotIn('11.57', text)
@@ -402,15 +421,16 @@ class SoldQtyTests(TestCase):
     def test_2027_downloads_can_be_limited_to_some_fields(self):
         self.sale_2025()
         self.save('A1', '500')
-        ws = self.plan_sheet(col=['budget', 'm2', 'brand'])                     # table order, not asked order
-        self.assertEqual([c.value for c in ws[1]], ['Item Code', 'Brand', 'Feb', 'Proposed Budget Qty 2027'])
-        self.assertEqual([c.value for c in ws[2]], ['A1', 'ACME', 90, 500])
+        ws = self.plan_sheet(col=['sales_total', 'm2', 'brand'])                # table order, not asked order
+        self.assertEqual([c.value for c in ws[1]],
+                         ['Item Code', 'Brand', 'Feb', 'Proposed Sales Budget 2027 (Total Qty x Price)'])
+        self.assertEqual([c.value for c in ws[2]], ['A1', 'ACME', 90, 180])
         self.assertEqual((ws.freeze_panes, ws.column_dimensions['C'].width), ('C2', 11))
         self.assertEqual(self.plan_sheet(col=['nope']).max_column, self.plan_sheet().max_column)
         self.assertEqual(self.plan_sheet(col=['current_cost']).max_column, 2)        # admin: item code + cost
-        text, width = self.plan_pdf(col=['budget'])
-        self.assertIn('500', text)
-        self.assertNotIn('Avg Qty', text)
+        text, width = self.plan_pdf(col=['sales_avg'])
+        self.assertIn('68.66', text)
+        self.assertNotIn('Variance', text)
         self.assertNotIn('ACME', text)
         self.assertLess(width, 900)                                              # few fields fit on A4
         self.assertGreater(self.plan_pdf()[1], 900)                              # everything plus costs: A3
@@ -421,16 +441,16 @@ class SoldQtyTests(TestCase):
         self.save('C1', '40')
         every = self.client.get(PAGE, {'view': '2027', 'page_size': 200}).context['rows']
         avg = sum(r['avg_qty'] for r in every if r['avg_qty'] is not None)
-        ws = self.plan_sheet(col=['m2', 'total', 'avg_qty', 'variance', 'budget_cost', 'budget'], totals='1')
+        ws = self.plan_sheet(col=['m2', 'total', 'avg_qty', 'variance', 'budget_cost', 'sales_total'], totals='1')
         total = [c.value for c in ws[ws.max_row]]
-        self.assertEqual((total[0], total[1], total[2], total[5], total[6]), ('Total', 90, 90, None, 540))
+        self.assertEqual((total[0], total[1], total[2], total[5], total[6]), ('Total', 90, 90, None, 180))
         self.assertAlmostEqual(total[3], float(avg))
         self.assertAlmostEqual(total[4], float(avg) - 90)
         self.assertEqual(ws.auto_filter.ref, f'A1:G{ws.max_row - 2}')            # totals stay out of the filter
         text, _width = self.plan_pdf(totals='1', col=['avg_qty'])                # same total as Excel, although
         self.assertIn(f'Total {avg:,.2f}', text)                                 # the PDF lists fewer items
         self.assertIn('include items not listed', text)
-        self.assertNotIn('Total', self.plan_pdf(col=['budget'])[0])              # no totals unless asked for
+        self.assertNotIn('Total', self.plan_pdf(col=['sales_avg'])[0])              # no totals unless asked for
         for export in ('xlsx', 'pdf'):
             resp = self.client.get(PAGE, {'view': '2027', 'export': export, 'totals': '1', 'q': 'nothing matches'})
             self.assertEqual(resp.status_code, 200)
@@ -438,7 +458,7 @@ class SoldQtyTests(TestCase):
     def test_2027_field_choice_is_offered_only_there_and_hides_costs(self):
         resp = self.client.get(PAGE, {'view': '2027', 'brand': 'ACME', 'col': 'brand', 'totals': '1'})
         self.assertContains(resp, 'id="export-modal"')
-        self.assertContains(resp, 'class="export-field', count=20)
+        self.assertContains(resp, 'class="export-field', count=23)
         self.assertContains(resp, 'class="export-field export-month"', count=12)
         self.assertContains(resp, 'href="?view=2027&amp;brand=ACME&export=pdf"')   # old choices are not kept
         for view in ('qty', 'amount', 'price'):
@@ -447,12 +467,153 @@ class SoldQtyTests(TestCase):
             self.assertNotIn(' export-link', other, view)
         self.assertEqual(len([c for c in load_workbook(io.BytesIO(self.client.get(
             PAGE, {'view': 'qty', 'export': 'xlsx', 'col': 'brand', 'totals': '1'}).content)).worksheets[0][1]]), 18)
-        self.client.force_login(self.salesman)
+        self.client.force_login(self.root)       # may open the tab without costs
         resp = self.client.get(PAGE, {'view': '2027'})
-        self.assertContains(resp, 'class="export-field', count=18)
+        self.assertContains(resp, 'class="export-field', count=21)
         self.assertNotContains(resp, 'value="budget_cost"')
         ws = self.plan_sheet(col=['current_cost', 'budget_cost'])                     # not allowed: ignored
         self.assertNotIn('Current Cost', [c.value for c in ws[1]])
+
+    def test_proposed_sales_budget_columns_replace_the_budget_qty_on_the_2027_tab(self):
+        from pypdf import PdfReader
+        save_price = reverse('item_average_sales_price')
+        self.sale_2025()
+        self.save('A1', '500')                                                       # a saved Budget Qty
+        resp = self.client.get(PAGE, {'view': '2027'})
+        rows = {r['item_code']: r for r in resp.context['rows']}
+        self.assertEqual((rows['A1']['sales_total'], rows['A1']['sales_avg']), (D('180.00'), D('68.66')))   # 90 / 34.33 x 2
+        self.assertEqual((rows['B1']['sales_total'], rows['B1']['sales_avg']), (None, D('66.66')))          # no 2025 sales
+        self.assertEqual((rows['C1']['sales_total'], rows['C1']['sales_avg']), (None, None))                # no price
+        html = resp.content.decode()
+        for part in ('Proposed Sales<br>Budget 2027<br><span class="th-sub">(Total Qty x Price)</span>', 'Proposed Sales<br>Budget 2027<br><span class="th-sub">(Avg Qty x Price)</span>',
+                     'class="col-bud col-plan sales-total-amt">180.00</td>', 'class="col-bud col-plan sales-avg-amt">68.66</td>'):
+            self.assertIn(part, html)
+        self.assertNotIn('Proposed Budget Qty', html)
+        self.assertIn('class="card table-card scroll-in-card"', html)                 # scrolls inside its card
+        for view in ('qty', 'amount', 'price'):
+            self.assertIn('class="card table-card"', self.client.get(PAGE, {'view': view}).content.decode(), view)
+        self.assertNotIn('data-field="qty"', html)
+        self.assertIn('id="sales-total-box" data-total="180.00"', html)
+        self.assertIn('id="sales-avg-box" data-total="135.32"', html)                # 68.66 + 66.66 of every item
+        small = self.client.get(PAGE, {'view': '2027', 'page_size': 10, 'brand': 'ZED'}).content.decode()
+        self.assertIn('id="sales-avg-box" data-total="66.66"', small)                # the filters apply
+        # the Avg Qty one is the Budget Amount 2027 of Item Average Sales, also after a typed price or quantity
+        self.client.post(save_price, {'item': 'A1', 'price': '3'})
+        self.client.post(reverse('item_average_sales_qty'), {'item': 'A1', 'qty': '100'})
+        a = {r['item_code']: r for r in self.client.get(PAGE, {'view': '2027'}).context['rows']}['A1']
+        self.assertEqual((a['sales_total'], a['sales_avg']), (D('270.00'), D('300.00')))
+        average = {r['item_code']: r for r in self.client.get(reverse('item_average_sales')).context['rows']}
+        self.assertEqual(average['A1']['budget_amount'], a['sales_avg'])
+        # downloads, with the totals row
+        ws = self.plan_sheet(col=['sales_total', 'sales_avg'], totals='1')
+        self.assertEqual([c.value for c in ws[2]], ['A1', 270, 300])
+        self.assertEqual([c.value for c in ws[ws.max_row]], ['Total', 270, 366.66])
+        self.assertEqual(ws['B2'].number_format, '#,##0.00;[Red]-#,##0.00')
+        text, _width = self.plan_pdf(totals='1', col=['sales_total', 'sales_avg'])
+        self.assertIn('Total 270.00 366.66', text)
+        # the Sold Qty tab keeps its budget quantity: the saved figure is untouched and still editable
+        self.assertEqual(ItemBudget.objects.get(item_code='A1').qty, 500)
+        sold = self.client.get(PAGE, {'view': 'qty', 'year': 2026}).content.decode()
+        self.assertIn('data-field="qty"', sold)
+        self.assertNotIn('Proposed Sales Budget', sold)
+        self.assertNotIn('id="sales-total-box"', sold)
+        self.client.force_login(self.root)                                           # not an editor: sees the amounts
+        html = self.client.get(PAGE, {'view': '2027'}).content.decode()
+        self.assertIn('class="col-bud col-plan sales-total-amt">270.00</td>', html)
+        self.assertNotIn('data-field="price"', html)
+
+    def test_closing_stock_column_on_the_2027_tab(self):
+        save_stock = reverse('item_monthly_sales_closing_stock')
+        self.sale_2025()
+        rows = {r['item_code']: r for r in self.client.get(PAGE, {'view': '2027'}).context['rows']}
+        self.assertEqual([r['closing_stock'] for r in rows.values()], [None] * 3)            # empty to start with
+        html = self.client.get(PAGE, {'view': '2027'}).content.decode()
+        self.assertEqual(html.count('data-field="stock"'), 3)
+        self.assertIn('Closing<br>Stock 2026</th>', html)
+        self.assertEqual(self.client.post(save_stock, {'item': 'A1', 'stock': '150'}).json(), {'ok': True, 'stock': '150.00'})
+        self.assertEqual(self.client.post(save_stock, {'item': 'C1', 'stock': '0'}).json(), {'ok': True, 'stock': '0.00'})
+        self.assertEqual(self.client.post(save_stock, {'item': 'B1', 'stock': '1,200.5'}).json()['stock'], '1200.50')
+        rows = {r['item_code']: r for r in self.client.get(PAGE, {'view': '2027'}).context['rows']}
+        self.assertEqual((rows['A1']['closing_stock'], rows['C1']['closing_stock']), (D('150.00'), D('0.00')))   # 0 is not empty
+        html = self.client.get(PAGE, {'view': '2027'}).content.decode()
+        self.assertIn('data-field="stock" data-url="%s" value="150"' % save_stock, html)
+        self.assertIn('value="1200.5"', html)
+        # company-wide: the filters do not change it, and no other column moves
+        zed = {r['item_code']: r for r in self.client.get(PAGE, {'view': '2027', 'store': 'HO', 'salesman': 'OTHER'}).context['rows']}
+        self.assertEqual(zed['A1']['closing_stock'], D('150.00'))
+        self.assertEqual((rows['A1']['avg_qty'], rows['A1']['variance']), (D('34.33'), D('-55.67')))
+        # downloads: the column, its total, and a PDF without a brand lists items that have one
+        ws = self.plan_sheet(col=['closing_stock'], totals='1')
+        self.assertEqual([c.value for c in ws[1]], ['Item Code', 'Closing Stock 2026'])
+        self.assertEqual({r[0].value: r[1].value for r in ws.iter_rows(min_row=2, max_row=4)}, {'A1': 150, 'B1': 1200.5, 'C1': 0})
+        self.assertEqual([c.value for c in ws[ws.max_row]], ['Total', 1350.5])
+        text, _width = self.plan_pdf(col=['closing_stock'])
+        self.assertIn('C1', text)                                                    # never sold, no budget, but has stock
+        self.assertIn('1,200.5', text)
+        # cleared = nothing entered again; the Sold Qty tab and Item Average Sales are not affected
+        self.assertEqual(self.client.post(save_stock, {'item': 'A1', 'stock': ''}).json(), {'ok': True, 'stock': None})
+        self.assertEqual(ItemClosingStock.objects.count(), 2)
+        self.assertNotIn('data-field="stock"', self.client.get(PAGE, {'view': 'qty'}).content.decode())
+        self.assertEqual(self.client.get(reverse('item_average_sales')).status_code, 200)
+
+    def test_closing_stock_saving_is_admin_only_and_validated(self):
+        save_stock = reverse('item_monthly_sales_closing_stock')
+        for user in (self.salesman, self.root):
+            self.client.force_login(user)
+            self.assertEqual(self.client.post(save_stock, {'item': 'A1', 'stock': '5'}).status_code, 403, user.username)
+        self.client.force_login(self.admin)
+        for data in ({'item': 'A1', 'stock': '-1'}, {'item': 'A1', 'stock': 'abc'}, {'item': 'A1', 'stock': '1.234'},
+                     {'item': 'NOPE', 'stock': '1'}, {'stock': '1'}, {'item': 'A1'}, {'item': 'A1', 'qty': '1'}):
+            self.assertEqual(self.client.post(save_stock, data).status_code, 400, data)
+        self.assertEqual(self.client.get(save_stock).status_code, 405)
+        self.assertFalse(ItemClosingStock.objects.exists())
+        self.client.post(save_stock, {'item': 'A1', 'stock': '7'})
+        self.assertEqual(ItemClosingStock.objects.get().updated_by, self.admin)
+
+    def test_last_month_avg_selling_price_on_the_2027_tab(self):
+        from pypdf import PdfReader
+        save_price = reverse('item_average_sales_price')
+        self.sale_2025()
+        resp = self.client.get(PAGE, {'view': '2027'})
+        rows = {r['item_code']: r for r in resp.context['rows']}
+        self.assertEqual((rows['A1']['budget_price'], rows['A1']['price_month'], rows['A1']['price_edited']),
+                         (D('2.00'), 'Apr', False))                                  # I3: the last 2026 sale
+        self.assertEqual((rows['B1']['budget_price'], rows['B1']['price_month']), (D('2.00'), 'May'))
+        self.assertIsNone(rows['C1']['budget_price'])                                # never sold
+        html = resp.content.decode()
+        self.assertEqual(html.count('data-field="price"'), 3)                        # an admin can type a price
+        self.assertIn('>Last Month<br>Avg Selling<br>Price</th>', html)
+        for view in ('qty', 'amount', 'price'):
+            other = self.client.get(PAGE, {'view': view}).content.decode()
+            self.assertNotIn('Last Month<br>Avg Selling<br>Price', other, view)
+            self.assertNotIn('data-field="price"', other, view)
+        # typed on this page = the Avg Selling Price 2027 of Item Average Sales, both ways
+        self.assertEqual(self.client.post(save_price, {'item': 'A1', 'price': '20.5'}).json(),
+                         {'ok': True, 'price': '20.50'})
+        a = {r['item_code']: r for r in self.client.get(PAGE, {'view': '2027'}).context['rows']}['A1']
+        self.assertEqual((a['budget_price'], a['price_default'], a['price_edited']), (D('20.50'), D('2.00'), True))
+        average = {r['item_code']: r for r in self.client.get(reverse('item_average_sales')).context['rows']}
+        self.assertEqual(average['A1']['budget_price'], D('20.50'))
+        ws = load_workbook(io.BytesIO(self.client.get(PAGE, {'view': '2027', 'export': 'xlsx'}).content)).worksheets[0]
+        by_code = {r[0].value: r for r in ws.iter_rows(min_row=2)}
+        self.assertEqual(by_code['A1'][18].value, 20.5)
+        self.assertIn('(edited)', by_code['A1'][18].number_format)
+        self.assertIn('(May)', by_code['B1'][18].number_format)
+        pdf = PdfReader(io.BytesIO(self.client.get(PAGE, {'view': '2027', 'export': 'pdf'}).content))
+        text = ' '.join(' '.join(p.extract_text() for p in pdf.pages).split())
+        self.assertIn('Last Month Avg Selling Price', text)
+        self.assertIn('20.50 (edited)', text)
+        # chosen on its own, and for a user who may not edit: the figure is shown, but with no box to change it
+        self.assertEqual([c.value for c in self.plan_sheet(col=['budget_price'])[1]], ['Item Code', 'Last Month Avg Selling Price'])
+        self.client.force_login(self.root)
+        html = self.client.get(PAGE, {'view': '2027'}).content.decode()
+        self.assertNotIn('data-field="price"', html)
+        self.assertIn('20.50<span class="budget-status">edited</span>', html)
+        self.assertEqual(self.client.post(save_price, {'item': 'A1', 'price': '1'}).status_code, 403)
+        self.client.force_login(self.admin)
+        self.client.post(save_price, {'item': 'A1', 'price': ''})                    # back to the last month avg
+        a = {r['item_code']: r for r in self.client.get(PAGE, {'view': '2027'}).context['rows']}['A1']
+        self.assertEqual((a['budget_price'], a['price_edited']), (D('2.00'), False))
 
     def test_pdf_without_brand_lists_only_items_with_sales_or_budget(self):
         text = self.pdf_text()

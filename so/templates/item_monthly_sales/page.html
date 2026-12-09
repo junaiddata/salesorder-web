@@ -154,12 +154,21 @@
     .year-total strong { display: block; font-size: 1.15rem; font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
     .year-total strong.neg { color: #b91c1c; }
     td.col-avg { font-weight: 700; }
+    /* 2027 tab money columns: each heading line stays whole, and the amounts keep clear of the next column's border */
+    th.col-plan { white-space: nowrap; min-width: 0; max-width: none; }
+    .table-wrap > table tbody td.col-plan, .table-wrap > table thead th.col-plan { padding-right: 14px; }
+    th.col-plan .th-sub { display: inline-block; margin-top: 2px; }
+    /* 2027 tab: 23 columns are wider than most screens, so the table scrolls inside its white card (at every screen
+       width) instead of running out of it over the page background; the headings stay at the top of that area */
+    .table-card.scroll-in-card { overflow: hidden; }
+    .table-card.scroll-in-card .table-wrap { overflow: auto; max-height: calc(100vh - 200px); }
     .budget-input { width: 96px; padding: 4px 7px; font: inherit; text-align: right; border: 1px solid var(--border); border-radius: 6px; background: var(--surface); }
     .budget-input:focus { border-color: var(--primary); outline: none; box-shadow: 0 0 0 2px rgba(44,85,48,0.12); }
     .budget-input.failed { border-color: #b91c1c; background: #fef2f2; }
     .budget-status { display: block; min-height: 1em; font-size: 0.68rem; color: var(--text-secondary); white-space: normal; }
     .budget-status.ok { color: #15803d; }
     .budget-status.err { color: #b91c1c; font-weight: 700; }
+    .budget-input.edited { border-color: #d97706; font-weight: 700; }
     .modal.fields { max-width: 460px; }
     .modal.fields .modal-body { padding: 4px 6px 8px; }
     .modal.fields .option-label { padding: 4px 12px; }
@@ -255,7 +264,7 @@
         <a href="?{{ qs_noview }}{% if qs_noview %}&{% endif %}view=amount" class="{% if view == 'amount' %}on{% endif %}">Sales Amount</a>
         <a href="?{{ qs_noview }}{% if qs_noview %}&{% endif %}view=price" class="{% if view == 'price' %}on{% endif %}">Average Unit Selling Price</a>
         <a href="?{{ qs_noview }}{% if qs_noview %}&{% endif %}view=qty" class="{% if view == 'qty' and not plan %}on{% endif %}">Sold Qty</a>
-        <a href="?{{ qs_noview }}{% if qs_noview %}&{% endif %}view=2027" class="{% if plan %}on{% endif %}">Proposed Qty for 2027</a>
+        {% if can_open_plan %}<a href="?{{ qs_noview }}{% if qs_noview %}&{% endif %}view=2027" class="{% if plan %}on{% endif %}">Proposed Qty for 2027</a>{% endif %}
       </div>
       {% if view == 'price' %}
       {# Latest | Average switch hidden for now - the unit-price view always shows the average #}
@@ -267,10 +276,18 @@
       {% endif %}
       <span class="hint">{% if pmode == 'avg' %}Showing the average price of each month, weighted by quantity (total value &divide; total quantity).{% else %}Showing the latest price of each month.{% endif %} Click a price to see every invoice line of that month. Returns, cancelled invoices and zero-price lines are not included.</span>
       {% endif %}
-      {% if view == 'qty' %}
+      {% if plan %}
+      <span class="hint">Proposed Sales Budget = quantity x Last Month Avg Selling Price{% if can_edit_budget %}. Type a price and press Enter (clear the box to go back to the last month average); it is the Avg Selling Price {{ budget_year }} of Item Average Sales. Closing Stock {{ closing_year }} is typed the same way (clear the box = nothing entered){% endif %}. PDF without a brand filter lists only items with sales, a budget or a closing stock.</span>
+      {% elif view == 'qty' %}
       <span class="hint">All items are listed, with or without sales. {{ budget_label }} is a quantity for the whole company{% if can_edit_budget %} &ndash; type a whole number and press Enter (clear the box to remove it){% endif %}. PDF without a brand filter lists only items with sales or a budget.</span>
       {% endif %}
     </div>
+
+    {% if sales_boxes %}
+    <section class="year-totals sales-budget" aria-label="Proposed sales budget of every item matching the filters">
+      {% for b in sales_boxes %}<div class="card year-total"><span>{{ b.label }}</span><strong id="{{ b.id }}" data-total="{{ b.data }}"{% if b.neg %} class="neg"{% endif %}>{{ b.text|default:"&ndash;" }}</strong></div>{% endfor %}
+    </section>
+    {% endif %}
 
     {% if year_totals %}
     <section class="year-totals" aria-label="Total sales of each year, for the applied filters">
@@ -278,7 +295,7 @@
     </section>
     {% endif %}
 
-    <div class="card table-card">
+    <div class="card table-card{% if plan %} scroll-in-card{% endif %}">
       <div class="table-wrap">
         <table>
           <thead>
@@ -291,9 +308,13 @@
               {% if view == 'price' %}<th class="col-chg" title="Change from the January price (or the first month with a price) to the {% if pmode == 'avg' %}last month's average{% else %}latest price{% endif %}">Change in Price %<br><span class="th-sub">({% if pmode == 'avg' %}from Jan to last month average{% else %}from Jan to latest price{% endif %})</span></th>{% endif %}
               {% if view == 'qty' %}<th class="col-avg" title="Sold qty of the three years of Item Average Sales &divide; 3, whatever year is selected">{{ avg_label }}</th>{% endif %}
               {% if plan %}<th class="col-avg" title="Avg Qty (3 yrs) minus Total Qty">Variance</th>{% endif %}
+              {% if plan %}<th class="col-bud col-plan" title="Average selling price (weighted by qty) of the last month of {{ price_year }} with a sale. An admin can type another price for {{ budget_year }}: it is the Avg Selling Price {{ budget_year }} of Item Average Sales, and a change shows on both pages.">Last Month<br>Avg Selling<br>Price</th>{% endif %}
               {% if show_cost %}<th class="col-avg" title="Cost in the Item Master today">Current<br>Cost</th>
-              <th class="col-bud" title="Company-wide figure, changed on the Item Average Sales page">Purchase Cost<br>2027</th>{% endif %}
-              <th class="col-bud" title="Company-wide figure: the salesman and store filters do not change it">{{ budget_label }}</th>
+              <th class="col-bud col-plan" title="Company-wide figure, changed on the Item Average Sales page">Purchase<br>Cost 2027</th>{% endif %}
+              {% if plan %}<th class="col-bud col-plan" title="Total Qty x Last Month Avg Selling Price">Proposed Sales<br>Budget {{ budget_year }}<br><span class="th-sub">(Total Qty x Price)</span></th>
+              <th class="col-bud col-plan" title="{{ avg_label }} x Last Month Avg Selling Price (the Budget Amount {{ budget_year }} of Item Average Sales)">Proposed Sales<br>Budget {{ budget_year }}<br><span class="th-sub">({{ avg_label|cut:" (3 yrs)" }} x Price)</span></th>
+              <th class="col-bud col-plan" title="Quantity in stock at the end of {{ closing_year }}, typed by an admin (company-wide, empty until entered)">Closing<br>Stock {{ closing_year }}</th>
+              {% else %}<th class="col-bud" title="Company-wide figure: the salesman and store filters do not change it">{{ budget_label }}</th>{% endif %}
             </tr>
           </thead>
           <tbody>
@@ -337,15 +358,21 @@
               {% endif %}
               {% if view == 'qty' %}{% if r.avg_text %}<td class="col-avg{% if r.avg_qty < 0 %} neg{% endif %}">{{ r.avg_text }}{% if r.avg_edited %}<span class="budget-status">edited</span>{% endif %}</td>{% else %}<td class="col-avg zero">&ndash;</td>{% endif %}{% endif %}
               {% if plan %}{% if r.variance_text %}<td class="col-avg{% if r.variance < 0 %} neg{% endif %}">{{ r.variance_text }}</td>{% else %}<td class="col-avg zero">&ndash;</td>{% endif %}{% endif %}
+              {% if plan %}<td class="col-bud col-plan">{% if can_edit_budget %}<input type="text" inputmode="decimal" class="budget-input{% if r.price_edited %} edited{% endif %}" maxlength="16" autocomplete="off" aria-label="Last Month Avg Selling Price for {{ r.item_code }}" title="Last Month Avg {{ price_year }}: {{ r.price_default|default_if_none:'none' }}" data-item="{{ r.item_code }}" data-field="price" data-url="{% url 'item_average_sales_price' %}" data-default="{{ r.price_default|default_if_none:'' }}" data-total-qty="{{ r.total_attr }}" data-avg-qty="{{ r.avg_attr }}" value="{{ r.budget_price|default_if_none:'' }}"><span class="budget-status">{% if r.price_edited %}edited{% elif r.price_month %}({{ r.price_month }}){% endif %}</span>
+                {% elif r.price_text %}{{ r.price_text }}<span class="budget-status">{% if r.price_edited %}edited{% else %}({{ r.price_month }}){% endif %}</span>{% else %}<span class="zero">&ndash;</span>{% endif %}</td>{% endif %}
               {% if show_cost %}{% if r.current_cost_text %}<td class="col-avg">{{ r.current_cost_text }}</td>{% else %}<td class="col-avg zero">&ndash;</td>{% endif %}
-              <td class="col-bud">{% if r.budget_cost_text %}{{ r.budget_cost_text }}{% if r.cost_edited %}<span class="budget-status">edited</span>{% endif %}{% else %}<span class="zero">&ndash;</span>{% endif %}</td>{% endif %}
-              <td class="col-bud">
+              <td class="col-bud col-plan">{% if r.budget_cost_text %}{{ r.budget_cost_text }}{% if r.cost_edited %}<span class="budget-status">edited</span>{% endif %}{% else %}<span class="zero">&ndash;</span>{% endif %}</td>{% endif %}
+              {% if plan %}<td class="col-bud col-plan sales-total-amt{% if r.sales_total < 0 %} neg{% endif %}">{% if r.sales_total_text %}{{ r.sales_total_text }}{% else %}<span class="zero">&ndash;</span>{% endif %}</td>
+              <td class="col-bud col-plan sales-avg-amt{% if r.sales_avg < 0 %} neg{% endif %}">{% if r.sales_avg_text %}{{ r.sales_avg_text }}{% else %}<span class="zero">&ndash;</span>{% endif %}</td>
+              <td class="col-bud col-plan">{% if can_edit_budget %}<input type="text" inputmode="decimal" class="budget-input" maxlength="16" autocomplete="off" aria-label="Closing stock {{ closing_year }} for {{ r.item_code }}" data-item="{{ r.item_code }}" data-field="stock" data-url="{% url 'item_monthly_sales_closing_stock' %}" value="{{ r.closing_input }}"><span class="budget-status"></span>
+                {% elif r.closing_text %}{{ r.closing_text }}{% else %}<span class="zero">&ndash;</span>{% endif %}</td>
+              {% else %}<td class="col-bud">
                 {% if can_edit_budget %}<input type="text" inputmode="{% if budget_field == 'unit_price' %}decimal{% else %}numeric{% endif %}" class="budget-input" maxlength="16" autocomplete="off" aria-label="{{ budget_label }} for {{ r.item_code }}" data-item="{{ r.item_code }}" data-field="{{ budget_field }}" value="{{ r.budget_input }}"><span class="budget-status"></span>
                 {% elif r.budget_text %}{{ r.budget_text }}{% else %}<span class="zero">&ndash;</span>{% endif %}
-              </td>
+              </td>{% endif %}
             </tr>
             {% empty %}
-            <tr><td colspan="{% if show_cost %}21{% elif plan %}19{% elif view == 'amount' %}17{% else %}18{% endif %}" class="empty-state">No sales found for the selected filters.</td></tr>
+            <tr><td colspan="{% if show_cost %}24{% elif plan %}22{% elif view == 'amount' %}17{% else %}18{% endif %}" class="empty-state">No sales found for the selected filters.</td></tr>
             {% endfor %}
           </tbody>
           {# Totals row hidden for now #}
@@ -718,7 +745,61 @@
     (function () {
       var URL_SAVE = "{% url 'item_monthly_sales_budget' %}";
       var token = document.querySelector('input[name="csrfmiddlewaretoken"]').value;
+      // ---- Proposed sales budget: qty x price in whole cents (exact, rounded half up like the server) ----
+      function scaled(text, decimals) {              // "1,234.5" -> 12345 x 10^(decimals-1); null if not a number
+        var m = new RegExp('^(-?)([0-9]+|[0-9]{1,3}(?:,[0-9]{3})+)(?:\\.([0-9]{1,' + decimals + '}))?$').exec((text || '').trim());
+        if (!m) return null;
+        var v = BigInt(m[2].replace(/,/g, '') + ((m[3] || '') + '0000').slice(0, decimals));
+        return m[1] ? -v : v;
+      }
+      function product(qty, price) {                 // whole cents, or null when either is missing / not a number
+        var q = scaled(qty, 4), p = scaled(price, 2);
+        if (q === null || p === null || p < 0) return null;
+        var prod = q * p, negative = prod < 0;
+        var cents = ((negative ? -prod : prod) + BigInt(5000)) / BigInt(10000);
+        return negative ? -cents : cents;
+      }
+      function plain(c) {                            // cents -> "-1234.50"
+        var digits = (c < 0 ? -c : c).toString().padStart(3, '0');
+        return (c < 0 ? '-' : '') + digits.slice(0, -2) + '.' + digits.slice(-2);
+      }
+      function withCommas(c) { return plain(c).replace(/\B(?=(\d{3})+(?!\d))/g, ','); }
+      // one price box: keeps its row's two amounts and the two totals above the table up to date
+      function salesAmounts(input) {
+        var row = input.closest('tr'), kinds = ['total', 'avg'];
+        var cells = {total: row.querySelector('.sales-total-amt'), avg: row.querySelector('.sales-avg-amt')};
+        var qtys = {total: input.getAttribute('data-total-qty'), avg: input.getAttribute('data-avg-qty')};
+        var boxes = {total: document.getElementById('sales-total-box'), avg: document.getElementById('sales-avg-box')};
+        function figures(price) {
+          var o = {};
+          kinds.forEach(function (k) { o[k] = qtys[k] === '' ? null : product(qtys[k], price); });
+          return o;
+        }
+        var counted = figures(input.defaultValue);   // what the server counted in the totals
+        return {
+          preview: function () {                     // the row only, while typing
+            var now = figures(input.value || input.getAttribute('data-default'));
+            kinds.forEach(function (k) {
+              cells[k].textContent = now[k] === null ? '\u2013' : withCommas(now[k]);
+              cells[k].classList.toggle('neg', now[k] !== null && now[k] < 0);
+            });
+          },
+          saved: function (price) {                  // the saved price moves the two totals
+            var now = figures(price);
+            kinds.forEach(function (k) {
+              var box = boxes[k];
+              var total = (scaled(box.getAttribute('data-total'), 2) || BigInt(0))
+                + (now[k] === null ? BigInt(0) : now[k]) - (counted[k] === null ? BigInt(0) : counted[k]);
+              box.setAttribute('data-total', plain(total));
+              box.textContent = withCommas(total);
+              box.classList.toggle('neg', total < 0);
+            });
+            counted = now;
+          }
+        };
+      }
       document.querySelectorAll('.budget-input').forEach(function (input) {
+        var amounts = input.getAttribute('data-field') === 'price' ? salesAmounts(input) : null;
         var status = input.nextElementSibling;
         var queue = Promise.resolve();   // saves of one cell run in the order they were typed
         var latest = 0;
@@ -728,6 +809,7 @@
           input.classList.toggle('failed', cls === 'err');
         }
         input.addEventListener('keydown', function (e) { if (e.key === 'Enter') input.blur(); });
+        if (amounts) input.addEventListener('input', amounts.preview);
         input.addEventListener('change', function () {
           var value = input.value.trim(), mine = ++latest;
           input.dataset.unsaved = '1';
@@ -737,14 +819,19 @@
             data.append('item', input.getAttribute('data-item'));
             var field = input.getAttribute('data-field');
             data.append(field, value);
-            return fetch(URL_SAVE, {method: 'POST', body: data, credentials: 'same-origin', keepalive: true, headers: {'X-CSRFToken': token}})
+            return fetch(input.getAttribute('data-url') || URL_SAVE, {method: 'POST', body: data, credentials: 'same-origin', keepalive: true, headers: {'X-CSRFToken': token}})
               .then(function (r) {
                 return r.json().catch(function () { return {}; }).then(function (d) {
                   if (!r.ok || !d.ok) throw new Error(d.error || 'Reload the page and try again.');
+                  // every successful save counts in the totals, also one that a newer edit has overtaken
+                  if (amounts) amounts.saved(d[field] === null ? input.getAttribute('data-default') : d[field]);
                   if (mine !== latest) return;
-                  input.value = d[field] === null ? '' : d[field];
+                  // a box with a default (the price) goes back to it when cleared
+                  input.value = d[field] === null ? (input.getAttribute('data-default') || '') : d[field];
+                  if (input.hasAttribute('data-default')) input.classList.toggle('edited', d[field] !== null);
                   delete input.dataset.unsaved;
-                  show('Saved', 'ok');
+                  if (amounts) amounts.preview();
+                  show(d[field] === null && input.hasAttribute('data-default') ? 'Back to last month avg' : 'Saved', 'ok');
                 });
               })
               .catch(function (err) { if (mine === latest) show('Not saved. ' + err.message, 'err'); });

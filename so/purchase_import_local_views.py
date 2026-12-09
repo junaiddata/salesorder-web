@@ -11,6 +11,7 @@ from decimal import Decimal
 from django.contrib import messages
 from django.contrib.auth.decorators import login_required
 from django.core.exceptions import PermissionDenied
+from django.core.paginator import Paginator
 from django.db import transaction
 from django.db.models import Count, Max, Sum
 from django.db.models.functions import ExtractMonth
@@ -169,7 +170,10 @@ def import_settings(request):
         if request.POST.get('action') == 'remove':
             ImportBrandSupplier.objects.filter(brand=brand).delete()
             messages.success(request, f'{brand} removed from the import list.')
-            return redirect('purchase_import_settings')
+            # stay on the same page of the saved list (an out-of-range page falls back to the last one)
+            keep = {k: request.POST[k] for k in ('page', 'page_size') if request.POST.get(k, '').isdigit()}
+            return redirect(f"{reverse('purchase_import_settings')}?{urlencode(keep)}" if keep
+                            else reverse('purchase_import_settings'))
         # only suppliers offered on the page for this brand can be saved
         offered = {s['code']: s['name'] for s in _suppliers_of_brand(brand)} if brand else {}
         picked = [c for c in dict.fromkeys(request.POST.getlist('supplier')) if c in offered]
@@ -187,9 +191,24 @@ def import_settings(request):
         saved.setdefault(pair.brand, []).append(pair.supplier_name or pair.supplier_code)
     purchased = DetailedPurchaseOrderItem.objects.values('item_no')
     brands = set(Items.objects.filter(item_code__in=purchased).values_list('item_firm', flat=True))
+
+    try:
+        page_size = int(request.GET.get('page_size', 10))
+    except ValueError:
+        page_size = 10
+    page_size = max(5, min(page_size, 100))
+    saved_rows = sorted(saved.items(), key=lambda kv: kv[0].lower())
+    paginator = Paginator(saved_rows, page_size)
+    page_obj = paginator.get_page(request.GET.get('page'))
+    params = request.GET.copy()
+    params.pop('page', None)
+
     return render(request, 'detailed_purchase_analysis/import_settings.html', {
         'brands': sorted({b for b in brands if b} | set(saved), key=str.lower),
         'selected_brand': selected,
         'suppliers': _suppliers_of_brand(selected) if selected else [],
-        'saved': sorted(saved.items(), key=lambda kv: kv[0].lower()),
+        'page_obj': page_obj,
+        'saved_count': paginator.count,
+        'page_size': page_size,
+        'querystring': params.urlencode(),
     })

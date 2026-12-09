@@ -4,83 +4,262 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
   <title>Import Settings</title>
-  {% include "detailed_purchase_analysis/_import_local_style.html" %}
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=DM+Sans:wght@400;500;600;700&display=swap" rel="stylesheet">
   <style>
-    body { max-width: 900px; margin: 0 auto; }
-    .option { display: flex; align-items: center; gap: 10px; padding: 6px 0; font-size: 0.875rem; }
-    .option input { width: 15px; height: 15px; accent-color: #2C5530; }
-    .list { max-height: 360px; overflow: auto; margin: 10px 0 14px; }
-    h2 { font-size: 1rem; margin-bottom: 8px; }
+    :root {
+      --bg: #f8fafc; --surface: #ffffff; --surface-hover: #fafbfc;
+      --text: #1e293b; --text-secondary: #64748b; --text-muted: #94a3b8;
+      --border: #e2e8f0; --border-light: #f1f5f9;
+      --primary: #2C5530; --primary-dark: #1e3d21; --primary-soft: #eef6ef;
+      --danger: #b91c1c;
+      --radius: 12px; --radius-sm: 8px;
+      --shadow: 0 1px 3px rgba(0,0,0,0.06);
+    }
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    body { font-family: 'DM Sans', system-ui, sans-serif; background: var(--bg); color: var(--text); line-height: 1.5; min-height: 100vh; }
+    .container { max-width: 1100px; margin: 0 auto; padding: 20px 16px 48px; }
+    .header { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 12px; margin-bottom: 20px; }
+    .header h1 { font-size: 1.5rem; font-weight: 700; }
+    .header p { color: var(--text-secondary); font-size: 0.875rem; margin-top: 2px; }
+    .header-actions { display: flex; flex-wrap: wrap; gap: 8px; }
+    .btn { display: inline-flex; align-items: center; gap: 6px; padding: 9px 16px; font: 600 0.875rem 'DM Sans', system-ui, sans-serif; border-radius: var(--radius-sm); border: 1px solid var(--border); background: var(--surface); color: var(--text); cursor: pointer; text-decoration: none; }
+    .btn:hover { border-color: var(--primary); color: var(--primary); }
+    .btn-primary { background: var(--primary); border-color: var(--primary); color: #fff; }
+    .btn-primary:hover { background: var(--primary-dark); border-color: var(--primary-dark); color: #fff; }
+    .btn-small { padding: 5px 11px; font-size: 0.8rem; }
+    .btn-danger { color: var(--danger); }
+    .btn-danger:hover { border-color: var(--danger); color: var(--danger); }
+    .btn[disabled] { opacity: 0.45; cursor: default; }
+    .card { background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius); box-shadow: var(--shadow); margin-bottom: 16px; }
+    .card-head { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 10px; padding: 14px 18px; border-bottom: 1px solid var(--border); }
+    .card-head h2 { font-size: 1rem; font-weight: 700; }
+    .card-head .sub { color: var(--text-secondary); font-size: 0.8rem; font-weight: 400; margin-left: 6px; }
+    .card-body { padding: 16px 18px; }
+    .step { display: inline-flex; align-items: center; justify-content: center; width: 22px; height: 22px; margin-right: 8px; border-radius: 50%; background: var(--primary); color: #fff; font-size: 0.75rem; font-weight: 700; }
+    .notice { padding: 11px 16px; margin-bottom: 16px; font-size: 0.875rem; background: var(--primary-soft); border: 1px solid #c9e2cc; border-radius: var(--radius-sm); }
+    .row { display: flex; flex-wrap: wrap; gap: 12px; align-items: end; }
+    .field { flex: 1 1 260px; }
+    .field label { display: block; font-size: 0.8rem; font-weight: 500; color: var(--text-secondary); margin-bottom: 4px; }
+    .input, .select { width: 100%; padding: 9px 11px; font: 0.875rem 'DM Sans', system-ui, sans-serif; color: var(--text); background: var(--surface); border: 1px solid var(--border); border-radius: 6px; outline: none; }
+    .input:focus, .select:focus { border-color: var(--primary); box-shadow: 0 0 0 2px rgba(44,85,48,0.12); }
+    .select.small { width: auto; padding: 5px 8px; }
+    .tools { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin-bottom: 10px; }
+    .tools .input { flex: 1 1 220px; width: auto; }
+    .link-btn { font: 700 0.7rem 'DM Sans', system-ui, sans-serif; text-transform: uppercase; letter-spacing: 0.04em; color: var(--primary); background: none; border: none; cursor: pointer; padding: 4px 6px; }
+    .link-btn.danger { color: var(--danger); }
+    .count { margin-left: auto; font-size: 0.8rem; color: var(--text-secondary); }
+    .supplier { display: flex; align-items: center; gap: 12px; padding: 9px 12px; border: 1px solid var(--border-light); border-radius: var(--radius-sm); margin-bottom: 6px; cursor: pointer; }
+    .supplier:hover { background: var(--surface-hover); border-color: var(--border); }
+    .supplier.is-on { background: var(--primary-soft); border-color: #c9e2cc; }
+    .supplier input { width: 16px; height: 16px; accent-color: var(--primary); flex: none; }
+    .supplier .name { font-size: 0.875rem; font-weight: 600; }
+    .supplier .meta { margin-left: auto; font-size: 0.78rem; color: var(--text-secondary); white-space: nowrap; }
+    .supplier[hidden] { display: none; }
+    .pager { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 10px; padding: 10px 18px; background: var(--bg); border-top: 1px solid var(--border-light); border-radius: 0 0 var(--radius) var(--radius); font-size: 0.813rem; color: var(--text-secondary); }
+    .pager .pages { display: flex; align-items: center; gap: 6px; }
+    .pager .per-page { display: flex; align-items: center; gap: 6px; }
+    .form-actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 14px; }
+    table { width: 100%; border-collapse: collapse; }
+    th, td { padding: 10px 18px; font-size: 0.85rem; text-align: left; border-bottom: 1px solid var(--border-light); vertical-align: top; }
+    th { background: var(--bg); font-size: 0.75rem; font-weight: 700; text-transform: uppercase; letter-spacing: 0.04em; color: var(--text-secondary); }
+    tbody tr:hover td { background: var(--surface-hover); }
+    td.actions, th.actions { text-align: right; white-space: nowrap; width: 1%; }
+    .chips { display: flex; flex-wrap: wrap; gap: 5px; }
+    .chip { padding: 1px 9px; font-size: 0.78rem; background: var(--primary-soft); border: 1px solid #c9e2cc; border-radius: 999px; }
+    .row-actions { display: flex; gap: 6px; justify-content: flex-end; }
+    .empty { text-align: center; padding: 32px 18px; color: var(--text-secondary); font-size: 0.875rem; }
   </style>
 </head>
 <body>
-  <header class="header">
-    <div>
-      <h1>Import Settings</h1>
-      <p>A purchase counts as Import when its brand and supplier are saved here. Everything else is Local.</p>
-    </div>
-    <a class="btn" href="{% url 'purchase_import_local' %}">Back to Import / Local</a>
-  </header>
-
-  {% for message in messages %}<div class="card pad ok">{{ message }}</div>{% endfor %}
-
-  <div class="card pad">
-    <form class="filters" method="get">
-      <div><label for="brand">Brand</label>
-        <input class="input" id="brand" name="brand" list="brand-list" value="{{ selected_brand }}" placeholder="Type or pick a brand" autocomplete="off" required></div>
-      <datalist id="brand-list">{% for b in brands %}<option value="{{ b }}"></option>{% endfor %}</datalist>
-      <button class="btn btn-primary" type="submit">Show suppliers</button>
-    </form>
-  </div>
-
-  {% if selected_brand %}
-  <div class="card pad">
-    <h2>Suppliers we bought {{ selected_brand }} from</h2>
-    {% if suppliers %}
-    <form method="post">
-      {% csrf_token %}
-      <input type="hidden" name="brand" value="{{ selected_brand }}">
-      <p class="muted">Tick the suppliers whose {{ selected_brand }} purchases are Import.</p>
-      <div class="list">
-        {% for s in suppliers %}
-        <label class="option">
-          <input type="checkbox" name="supplier" value="{{ s.code }}" {% if s.checked %}checked{% endif %}>
-          <span>{{ s.name }} <span class="muted">({{ s.code }} &middot; {{ s.orders }} order{{ s.orders|pluralize }})</span></span>
-        </label>
-        {% endfor %}
+  <div class="container">
+    <header class="header">
+      <div>
+        <h1>Import Settings</h1>
+        <p>A purchase counts as Import when its brand and supplier are saved here. Everything else is Local.</p>
       </div>
-      <button class="btn btn-primary" type="submit">Save</button>
-    </form>
-    {% else %}
-    <p class="muted">No purchases found for this brand. Pick a brand from the list.</p>
-    {% endif %}
-  </div>
-  {% endif %}
+      <div class="header-actions">
+        <a class="btn" href="{% url 'purchase_import_local' %}">Back to Import / Local</a>
+        <a class="btn" href="{% url 'home' %}">Home</a>
+      </div>
+    </header>
 
-  <div class="card scroll">
-    <table>
-      <thead><tr><th class="left">Brand</th><th class="left">Import suppliers</th><th></th></tr></thead>
-      <tbody>
-        {% for brand, names in saved %}
-        <tr>
-          <td class="left">{{ brand }}</td>
-          <td class="left wrap">{{ names|join:", " }}</td>
-          <td>
-            <div class="actions" style="justify-content:flex-end;">
-              <a class="btn btn-small" href="?brand={{ brand|urlencode }}">Edit</a>
-              <form method="post" onsubmit="return confirm('Remove this brand from the import list?');">
-                {% csrf_token %}
-                <input type="hidden" name="brand" value="{{ brand }}">
-                <button class="btn btn-small btn-danger" type="submit" name="action" value="remove">Remove</button>
-              </form>
-            </div>
-          </td>
-        </tr>
-        {% empty %}
-        <tr><td colspan="3" class="empty">Nothing saved yet.</td></tr>
-        {% endfor %}
-      </tbody>
-    </table>
+    {% for message in messages %}<div class="notice" role="status">{{ message }}</div>{% endfor %}
+
+    <div class="card">
+      <div class="card-head"><h2><span class="step">1</span>Choose a brand</h2></div>
+      <div class="card-body">
+        <form class="row" method="get">
+          <input type="hidden" name="page_size" value="{{ page_size }}">
+          <div class="field">
+            <label for="brand">Brand</label>
+            <input class="input" id="brand" name="brand" list="brand-list" value="{{ selected_brand }}" placeholder="Type or pick a brand" autocomplete="off" required>
+            <datalist id="brand-list">{% for b in brands %}<option value="{{ b }}"></option>{% endfor %}</datalist>
+          </div>
+          <button class="btn btn-primary" type="submit">Show suppliers</button>
+        </form>
+      </div>
+    </div>
+
+    {% if selected_brand %}
+    <div class="card">
+      <div class="card-head">
+        <h2><span class="step">2</span>Import suppliers for {{ selected_brand }}<span class="sub">Tick the suppliers whose {{ selected_brand }} purchases are Import</span></h2>
+      </div>
+      {% if suppliers %}
+      <form method="post" id="supplier-form">
+        {% csrf_token %}
+        <input type="hidden" name="brand" value="{{ selected_brand }}">
+        <div class="card-body">
+          <div class="tools">
+            <input class="input" type="search" id="supplier-search" placeholder="Search suppliers..." autocomplete="off" aria-label="Search suppliers">
+            <button type="button" class="link-btn" id="select-all">Select all</button>
+            <button type="button" class="link-btn danger" id="clear-all">Clear all</button>
+            <span class="count" id="selected-count"></span>
+          </div>
+          <div id="supplier-list">
+            {% for s in suppliers %}
+            <label class="supplier" data-name="{{ s.name|lower }} {{ s.code|lower }}">
+              <input type="checkbox" name="supplier" value="{{ s.code }}" {% if s.checked %}checked{% endif %}>
+              <span class="name">{{ s.name|default:s.code }}</span>
+              <span class="meta">{{ s.code }} &middot; {{ s.orders }} order{{ s.orders|pluralize }}</span>
+            </label>
+            {% endfor %}
+            <p class="empty" id="supplier-empty" hidden>No supplier matches your search.</p>
+          </div>
+        </div>
+        <div class="pager">
+          <div class="per-page">
+            <label for="supplier-page-size">Per page</label>
+            <select class="select small" id="supplier-page-size">
+              <option>10</option><option>25</option><option>50</option>
+            </select>
+          </div>
+          <div class="pages">
+            <button type="button" class="btn btn-small" id="supplier-prev">&laquo; Prev</button>
+            <span id="supplier-page-info"></span>
+            <button type="button" class="btn btn-small" id="supplier-next">Next &raquo;</button>
+          </div>
+          <div id="supplier-showing"></div>
+        </div>
+        <div class="card-body" style="padding-top:0;">
+          <div class="form-actions">
+            <a class="btn" href="{% url 'purchase_import_settings' %}?page_size={{ page_size }}">Cancel</a>
+            <button class="btn btn-primary" type="submit">Save</button>
+          </div>
+        </div>
+      </form>
+      {% else %}
+      <div class="empty">No purchases found for this brand. Pick a brand from the list.</div>
+      {% endif %}
+    </div>
+    {% endif %}
+
+    <div class="card">
+      <div class="card-head">
+        <h2><span class="step">{% if selected_brand %}3{% else %}2{% endif %}</span>Saved import list<span class="sub">{{ saved_count }} brand{{ saved_count|pluralize }}</span></h2>
+      </div>
+      <div style="overflow:auto;">
+        <table>
+          <thead><tr><th>Brand</th><th>Import suppliers</th><th class="actions"></th></tr></thead>
+          <tbody>
+            {% for brand, names in page_obj %}
+            <tr>
+              <td><strong>{{ brand }}</strong></td>
+              <td><div class="chips">{% for n in names %}<span class="chip">{{ n }}</span>{% endfor %}</div></td>
+              <td class="actions">
+                <div class="row-actions">
+                  <a class="btn btn-small" href="?brand={{ brand|urlencode }}&page={{ page_obj.number }}&page_size={{ page_size }}">Edit</a>
+                  <form method="post" onsubmit="return confirm('Remove this brand from the import list?');">
+                    {% csrf_token %}
+                    <input type="hidden" name="brand" value="{{ brand }}">
+                    <input type="hidden" name="page" value="{{ page_obj.number }}">
+                    <input type="hidden" name="page_size" value="{{ page_size }}">
+                    <button class="btn btn-small btn-danger" type="submit" name="action" value="remove">Remove</button>
+                  </form>
+                </div>
+              </td>
+            </tr>
+            {% empty %}
+            <tr><td colspan="3" class="empty">Nothing saved yet. Choose a brand above to add your first import supplier.</td></tr>
+            {% endfor %}
+          </tbody>
+        </table>
+      </div>
+      {% if saved_count %}
+      <div class="pager">
+        <form method="get" class="per-page">
+          {% if selected_brand %}<input type="hidden" name="brand" value="{{ selected_brand }}">{% endif %}
+          <label for="page-size">Per page</label>
+          <select class="select small" id="page-size" name="page_size" onchange="this.form.submit()">
+            <option value="10" {% if page_size == 10 %}selected{% endif %}>10</option>
+            <option value="25" {% if page_size == 25 %}selected{% endif %}>25</option>
+            <option value="50" {% if page_size == 50 %}selected{% endif %}>50</option>
+            {% if page_size != 10 and page_size != 25 and page_size != 50 %}<option value="{{ page_size }}" selected>{{ page_size }}</option>{% endif %}
+          </select>
+        </form>
+        <div class="pages">
+          {% if page_obj.has_previous %}<a class="btn btn-small" href="?{{ querystring }}&page={{ page_obj.previous_page_number }}">&laquo; Prev</a>{% else %}<button class="btn btn-small" type="button" disabled>&laquo; Prev</button>{% endif %}
+          <span>Page {{ page_obj.number }} of {{ page_obj.paginator.num_pages }}</span>
+          {% if page_obj.has_next %}<a class="btn btn-small" href="?{{ querystring }}&page={{ page_obj.next_page_number }}">Next &raquo;</a>{% else %}<button class="btn btn-small" type="button" disabled>Next &raquo;</button>{% endif %}
+        </div>
+        <div>Showing <strong>{{ page_obj|length }}</strong> of <strong>{{ saved_count }}</strong> brand{{ saved_count|pluralize }}</div>
+      </div>
+      {% endif %}
+    </div>
   </div>
+
+  {% if selected_brand and suppliers %}
+  <script>
+    // The supplier list is paged in the browser: every checkbox stays in the page (hidden ones too),
+    // so ticks made on other pages or while searching are all sent when Save is pressed.
+    (function () {
+      var rows = Array.prototype.slice.call(document.querySelectorAll('#supplier-list .supplier'));
+      var boxes = rows.map(function (r) { return r.querySelector('input'); });
+      var search = document.getElementById('supplier-search');
+      var sizeSel = document.getElementById('supplier-page-size');
+      var prev = document.getElementById('supplier-prev'), next = document.getElementById('supplier-next');
+      var info = document.getElementById('supplier-page-info'), showing = document.getElementById('supplier-showing');
+      var empty = document.getElementById('supplier-empty'), count = document.getElementById('selected-count');
+      var page = 1, matches = rows;
+
+      function mark() {
+        var n = 0;
+        rows.forEach(function (r, i) { r.classList.toggle('is-on', boxes[i].checked); if (boxes[i].checked) n++; });
+        count.textContent = n + ' selected';
+      }
+      function render() {
+        var size = Number(sizeSel.value);
+        var pages = Math.max(1, Math.ceil(matches.length / size));
+        page = Math.min(Math.max(page, 1), pages);
+        var from = (page - 1) * size, to = from + size;
+        rows.forEach(function (r) { r.hidden = true; });
+        matches.slice(from, to).forEach(function (r) { r.hidden = false; });
+        empty.hidden = matches.length > 0;
+        info.textContent = 'Page ' + page + ' of ' + pages;
+        showing.textContent = matches.length ? 'Showing ' + (from + 1) + '-' + Math.min(to, matches.length) + ' of ' + matches.length : '';
+        prev.disabled = page <= 1; next.disabled = page >= pages;
+      }
+      function filter() {
+        var term = search.value.toLowerCase().trim();
+        matches = rows.filter(function (r) { return !term || r.getAttribute('data-name').indexOf(term) !== -1; });
+        page = 1; render();
+      }
+      search.addEventListener('input', filter);
+      sizeSel.addEventListener('change', function () { page = 1; render(); });
+      prev.addEventListener('click', function () { page--; render(); });
+      next.addEventListener('click', function () { page++; render(); });
+      boxes.forEach(function (b) { b.addEventListener('change', mark); });
+      document.getElementById('select-all').addEventListener('click', function () {
+        matches.forEach(function (r) { r.querySelector('input').checked = true; }); mark();
+      });
+      document.getElementById('clear-all').addEventListener('click', function () {
+        matches.forEach(function (r) { r.querySelector('input').checked = false; }); mark();
+      });
+      mark(); render();
+    })();
+  </script>
+  {% endif %}
 </body>
 </html>
