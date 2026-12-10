@@ -1692,7 +1692,9 @@ class ItemPlanPercent(models.Model):
     """
     item_code = models.CharField(max_length=100)
     year = models.PositiveSmallIntegerField()
-    percent = models.DecimalField(max_digits=7, decimal_places=2)
+    percent = models.DecimalField(max_digits=12, decimal_places=6)   # 6: two percentages combined stay exact
+    # what the percentage is added to: 'cost' = Purchase Cost of the year; 'price' = the selling price (older rows)
+    basis = models.CharField(max_length=5, default='price')
     updated_by = models.ForeignKey(User, on_delete=models.SET_NULL, null=True, blank=True, related_name='+')
     updated_at = models.DateTimeField(auto_now=True)
 
@@ -1701,6 +1703,29 @@ class ItemPlanPercent(models.Model):
 
     def __str__(self):
         return f'{self.item_code} {self.year}: {self.percent}%'
+
+
+class ItemPlanPercentLog(models.Model):
+    """What each Apply / Reset on the 2027 tab changed, one row per item, so the last change can be undone.
+    A row is closed (undone) when it was undone, or when a price was typed for the item afterwards.
+    """
+    batch = models.CharField(max_length=32)
+    item_code = models.CharField(max_length=100)
+    year = models.PositiveSmallIntegerField()
+    old_percent = models.DecimalField(max_digits=12, decimal_places=6, null=True, blank=True)
+    new_percent = models.DecimalField(max_digits=12, decimal_places=6, null=True, blank=True)
+    old_basis = models.CharField(max_length=5, default='price')
+    new_basis = models.CharField(max_length=5, default='price')
+    action = models.CharField(max_length=60)
+    undone = models.BooleanField(default=False)
+    updated_by = models.ForeignKey(User, on_delete=models.SET_NULL, null=True, blank=True, related_name='+')
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        indexes = [models.Index(fields=['year', 'item_code'], name='plan_pct_log_year_item')]
+
+    def __str__(self):
+        return f'{self.item_code} {self.year}: {self.action}'
 
 
 class ItemClosingStock(models.Model):

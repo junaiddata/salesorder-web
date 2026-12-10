@@ -136,6 +136,10 @@
     .pct-panel label { font-weight: 600; font-size: 0.85rem; }
     .pct-panel input { width: 90px; padding: 7px 10px; border: 1px solid var(--border, #d6dbe3); border-radius: 8px; font: inherit; }
     .pct-panel .hint { font-size: 0.8rem; color: var(--text-secondary); }
+    .pct-panel .pct-mode { font-weight: 500; display: inline-flex; align-items: center; gap: 5px; cursor: pointer; }
+    .pct-panel .pct-mode input { width: auto; }
+    .pct-history { flex-basis: 100%; display: flex; align-items: center; flex-wrap: wrap; gap: 12px; border-top: 1px solid var(--border); padding-top: 10px; font-size: 0.85rem; }
+    .pct-panel .btn:disabled { opacity: 0.5; cursor: default; }
     .pct-message { padding: 8px 12px; font-size: 0.92rem; line-height: 1.55; }
     .pct-message strong { font-weight: 700; }
     .pct-message .pct-sub { display: block; margin-top: 8px; font-size: 0.8rem; color: var(--text-secondary); }
@@ -296,8 +300,18 @@
     <div class="card pct-panel" id="pct-panel" data-url="{% url 'item_monthly_sales_percent' %}">
       <label for="pct-input">Add % to Last Month Avg Selling Price</label>
       <input id="pct-input" type="text" inputmode="decimal" maxlength="8" placeholder="e.g. 5" autocomplete="off"{% if not filters.brand_filter %} disabled{% endif %}>
+      <label class="pct-mode"><input type="radio" name="pct-mode" value="cost" checked autocomplete="off"> From purchase cost</label>
+      <label class="pct-mode"><input type="radio" name="pct-mode" value="current" autocomplete="off"> From current price</label>
       <button class="btn btn-primary" type="button" id="pct-apply"{% if not filters.brand_filter %} disabled{% endif %}>Apply %</button>
-      <span class="hint" id="pct-note">{% if filters.brand_filter %}For every item of the selected brand{{ filters.brand_filter|length|pluralize }}: {{ filters.brand_filter|join:", " }}. A new % replaces the earlier one; 0 removes it.{% else %}Select a brand above and press Apply to use this.{% endif %}</span>
+      <span class="hint" id="pct-note">{% if filters.brand_filter %}Price = Purchase Cost {{ budget_year }} + %, for every item of the selected brand{{ filters.brand_filter|length|pluralize }}: {{ filters.brand_filter|join:", " }}.{% else %}Select a brand above and press Apply to use this.{% endif %}</span>
+      {% if pct_status %}
+      <div class="pct-history">
+        <span>Currently applied: <strong>{{ pct_status.current }}</strong></span>
+        <span class="hint">{% if pct_status.last %}Last change: {{ pct_status.last }}{% else %}No change to undo.{% endif %}</span>
+        <button class="btn btn-secondary" type="button" id="pct-undo" data-last="{{ pct_status.undo }}"{% if not pct_status.undo %} disabled{% endif %}>Undo last change</button>
+        <button class="btn btn-secondary" type="button" id="pct-reset"{% if not pct_status.any %} disabled{% endif %}>Reset to original</button>
+      </div>
+      {% endif %}
     </div>
     {{ filters.brand_filter|json_script:"pct-brands" }}
     <div class="modal-bg" id="pct-modal">
@@ -389,7 +403,7 @@
               {% endif %}
               {% if view == 'qty' %}{% if r.avg_text %}<td class="col-avg{% if r.avg_qty < 0 %} neg{% endif %}">{{ r.avg_text }}{% if r.avg_edited %}<span class="budget-status">edited</span>{% endif %}</td>{% else %}<td class="col-avg zero">&ndash;</td>{% endif %}{% endif %}
               {% if plan %}{% if r.variance_text %}<td class="col-avg{% if r.variance < 0 %} neg{% endif %}">{{ r.variance_text }}</td>{% else %}<td class="col-avg zero">&ndash;</td>{% endif %}{% endif %}
-              {% if plan %}<td class="col-bud col-plan">{% if can_edit_budget %}<input type="text" inputmode="decimal" class="budget-input{% if r.price_edited %} edited{% endif %}" maxlength="16" autocomplete="off" aria-label="Last Month Avg Selling Price for {{ r.item_code }}" title="Last Month Avg {{ price_year }}: {{ r.price_default|default_if_none:'none' }}" data-item="{{ r.item_code }}" data-field="price" data-url="{% url 'item_monthly_sales_price' %}" data-default="{{ r.price_default|default_if_none:'' }}" data-plain="{{ r.price_plain|default_if_none:'' }}" data-total-qty="{{ r.total_attr }}" data-avg-qty="{{ r.avg_attr }}" value="{{ r.budget_price|default_if_none:'' }}"><span class="budget-status">{% if r.price_edited %}edited{% elif r.price_month %}({{ r.price_month }}){% endif %}</span>
+              {% if plan %}<td class="col-bud col-plan">{% if can_edit_budget %}<input type="text" inputmode="decimal" class="budget-input{% if r.price_edited %} edited{% endif %}" maxlength="16" autocomplete="off" aria-label="Last Month Avg Selling Price for {{ r.item_code }}" title="Original: {{ r.price_original|default_if_none:'none' }}" data-item="{{ r.item_code }}" data-field="price" data-url="{% url 'item_monthly_sales_price' %}" data-default="{{ r.price_default|default_if_none:'' }}" data-plain="{{ r.price_plain|default_if_none:'' }}" data-total-qty="{{ r.total_attr }}" data-avg-qty="{{ r.avg_attr }}" value="{{ r.budget_price|default_if_none:'' }}"><span class="budget-status">{% if r.price_edited %}edited{% elif r.price_month %}({{ r.price_month }}){% endif %}</span>
                 {% elif r.price_text %}{{ r.price_text }}<span class="budget-status">{% if r.price_edited %}edited{% else %}({{ r.price_month }}){% endif %}</span>{% else %}<span class="zero">&ndash;</span>{% endif %}</td>{% endif %}
               {% if show_cost %}{% if r.current_cost_text %}<td class="col-avg">{{ r.current_cost_text }}</td>{% else %}<td class="col-avg zero">&ndash;</td>{% endif %}
               <td class="col-bud col-plan">{% if r.budget_cost_text %}{{ r.budget_cost_text }}{% if r.cost_edited %}<span class="budget-status">edited</span>{% endif %}{% else %}<span class="zero">&ndash;</span>{% endif %}</td>{% endif %}
@@ -859,7 +873,10 @@
                   if (d[field] !== null && input.hasAttribute('data-plain')) {
                     var plainPrice = input.getAttribute('data-plain');
                     input.setAttribute('data-default', plainPrice);
-                    input.title = input.title.replace(/: [^:]*$/, ': ' + (plainPrice || 'none'));
+                  }
+                  // the hover text: the price before any percentage (a typed price is its own original)
+                  if (input.hasAttribute('data-plain')) {
+                    input.title = 'Original: ' + ((d[field] !== null ? d[field] : input.getAttribute('data-plain')) || 'none');
                   }
                   // every successful save counts in the totals, also one that a newer edit has overtaken
                   if (amounts) amounts.saved(d[field] === null ? input.getAttribute('data-default') : d[field]);
@@ -894,23 +911,25 @@
       var modal = document.getElementById('pct-modal'), message = document.getElementById('pct-message');
       var confirmBtn = document.getElementById('pct-confirm'), cancelBtn = document.getElementById('pct-cancel');
       var closeBtn = document.getElementById('pct-close'), errorBox = document.getElementById('pct-error');
-      var busy = false, pending = '';
+      var undoBtn = document.getElementById('pct-undo'), resetBtn = document.getElementById('pct-reset');
+      var busy = false, pending = null, opener = button;
       function el(tag, text, cls) { var n = document.createElement(tag); n.textContent = text; if (cls) n.className = cls; return n; }
-      function closeModal() { if (busy) return; modal.classList.remove('active'); button.focus(); }
-      function openModal(text, value) {
-        pending = text;
+      var saved = false;      // saved, with a note still on screen: closing it shows the new prices
+      function closeModal() {
+        if (saved) { window.location.reload(); return; }
+        if (busy) return;
+        modal.classList.remove('active'); opener.focus();
+      }
+      // parts: plain text, or [text] to show it in bold
+      function openModal(from, label, parts, data) {
+        opener = from; pending = {label: label, data: data};
         message.textContent = '';
-        if (value === 0) {
-          message.appendChild(document.createTextNode('Remove the percentage from every item of '));
-        } else {
-          message.appendChild(document.createTextNode('Add '));
-          message.appendChild(el('strong', value + '%'));
-          message.appendChild(document.createTextNode(' to the Last Month Avg Selling Price of every item of '));
-        }
-        message.appendChild(el('strong', brands.join(', ')));
-        message.appendChild(document.createTextNode('?'));
-        message.appendChild(el('span', 'This changes the price on this page only. Items without a price are not affected.', 'pct-sub'));
-        confirmBtn.textContent = value === 0 ? 'Remove' : 'Apply';
+        parts.forEach(function (p) {
+          message.appendChild(Array.isArray(p) ? el('strong', p[0]) : document.createTextNode(p));
+        });
+        message.appendChild(el('span', 'This changes the price on this page only. ' + (data.mode === 'cost'
+          ? 'Items without a purchase cost are left as they are.' : 'Items without a price are not affected.'), 'pct-sub'));
+        confirmBtn.textContent = label;
         errorBox.textContent = '';
         modal.classList.add('active');
         confirmBtn.focus();
@@ -919,26 +938,44 @@
         var text = input.value.trim().replace(/,/g, '');
         if (busy || !brands.length) return;
         if (!/^[-+]?\d+(\.\d{1,2})?$/.test(text)) { note.textContent = 'Enter a percentage like 5 or -2.5.'; input.focus(); return; }
-        openModal(text, parseFloat(text));
+        var value = parseFloat(text);
+        var mode = document.querySelector('input[name="pct-mode"]:checked').value;
+        var names = [brands.join(', ')];
+        var parts = mode === 'current'
+          ? ['Change the ', ['current'], ' price of every item of ', names, ' by ', [value + '%'], '?']
+          : ['Set the price of every item of ', names, ' to ', ['Purchase Cost {{ budget_year }} ' + (value < 0 ? '- ' : '+ ') + Math.abs(value) + '%'], '?'];
+        openModal(button, 'Apply', parts, {action: 'apply', mode: mode, percent: text});
       }
       function save() {
-        if (busy) return;
+        if (saved) { window.location.reload(); return; }
+        if (busy || !pending) return;
         busy = true; confirmBtn.disabled = cancelBtn.disabled = true; confirmBtn.textContent = 'Saving...'; errorBox.textContent = '';
         var data = new URLSearchParams();
-        data.append('percent', pending);
+        Object.keys(pending.data).forEach(function (k) { data.append(k, pending.data[k]); });
         brands.forEach(function (b) { data.append('brand', b); });
         fetch(panel.getAttribute('data-url'), {method: 'POST', body: data, credentials: 'same-origin', headers: {'X-CSRFToken': token}})
           .then(function (r) { return r.json().then(function (d) { return {ok: r.ok && d.ok, d: d}; }); })
           .then(function (res) {
             if (!res.ok) throw new Error(res.d.error || 'Not saved.');
-            window.location.reload();
+            if (!res.d.skipped) { window.location.reload(); return; }
+            saved = true;
+            message.textContent = 'Saved: ' + res.d.items + ' item(s) priced from the purchase cost. ' + res.d.skipped +
+              ' item(s) have no purchase cost and were left as they are.';
+            cancelBtn.style.display = 'none';
+            confirmBtn.disabled = false; confirmBtn.textContent = 'OK';
           })
           .catch(function (err) {
             busy = false; confirmBtn.disabled = cancelBtn.disabled = false;
-            confirmBtn.textContent = parseFloat(pending) === 0 ? 'Remove' : 'Apply';
+            confirmBtn.textContent = pending.label;
             errorBox.textContent = 'Not saved. ' + err.message;
           });
       }
+      if (undoBtn) undoBtn.addEventListener('click', function () {
+        openModal(undoBtn, 'Undo', ['Undo the last change (', [undoBtn.getAttribute('data-last')], ') of ', [brands.join(', ')], '?'], {action: 'undo'});
+      });
+      if (resetBtn) resetBtn.addEventListener('click', function () {
+        openModal(resetBtn, 'Reset', ['Set every item of ', [brands.join(', ')], ' back to its ', ['original'], ' price?'], {action: 'reset'});
+      });
       confirmBtn.addEventListener('click', save);
       cancelBtn.addEventListener('click', closeModal);
       closeBtn.addEventListener('click', closeModal);

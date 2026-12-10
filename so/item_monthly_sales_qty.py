@@ -29,8 +29,9 @@ Kept apart from the Sales Amount / Unit Price code. Budget saving is in item_mon
     the newest Item Average Sales year having a selling price, within the same store / salesman filters and user
     scope. An admin can type a price instead: it is the "Avg Selling Price 2027" of Item Average Sales
     (ItemAveragePrice, saved through that page's endpoint), so a change on either page shows on both.
-  * A percentage an admin applies to the brands selected (ItemPlanPercent) raises (or lowers) the Last Month Avg
-    Selling Price of their items on this tab only: the column, the proposed sales budgets and the downloads show
+  * A percentage an admin applies to the brands selected (ItemPlanPercent) sets the Last Month Avg Selling Price
+    of their items to Purchase Cost of the budget year + that percentage (or moves the price shown up or down:
+    'from current price'; rows saved before the cost formula add it to the selling price), on this tab only: the column, the proposed sales budgets and the downloads show
     the final price, nothing says a percentage was added, and no other page reads it.
   * Closing Stock 2026 (ItemClosingStock): a company-wide quantity per item that an admin types on the 2027 tab,
     empty until then (an empty box and a typed 0 differ). Only recorded, no calculation uses it. A PDF without a
@@ -46,13 +47,14 @@ import json
 from decimal import ROUND_HALF_UP, Decimal
 from io import BytesIO
 from types import SimpleNamespace
+from uuid import uuid4
 from xml.sax.saxutils import escape
 
 from django.contrib.auth.decorators import login_required
 from django.core.paginator import Paginator
 from django.db import transaction
 from django.db.models import Sum
-from django.http import HttpResponse, JsonResponse
+from django.http import HttpResponse, JsonResponse, QueryDict
 from django.shortcuts import render
 from django.utils import timezone
 from django.views.decorators.http import require_POST
@@ -61,7 +63,7 @@ from .brandwise_sales_analysis_views import MONTH_NAMES_SHORT
 from .item_monthly_sales_budget import (BUDGET_YEAR, LABELS, _item_exists, add_budget_cells, budgets_for,
                                         can_edit_budget, parse_budget_value)
 from .item_monthly_sales_export import MONTHS, PDF_ROW_LIMIT
-from .models import ItemAveragePrice, ItemClosingStock, ItemPlanPercent, Items
+from .models import ItemAveragePrice, ItemClosingStock, ItemPlanPercent, ItemPlanPercentLog, Items
 
 BUDGET_LABEL = LABELS['qty']
 COST_LABELS = ['Current Cost', f'Purchase Cost {BUDGET_YEAR}']
@@ -156,23 +158,30 @@ def add_selling_prices(request, rows, only_these=False):
         invoices = invoices.filter(item_code__in=[r['item_code'] for r in rows])
     last = _last_month_prices(_price_sums(invoices))
     saved = dict(ItemAveragePrice.objects.filter(year=BUDGET_YEAR).values_list('item_code', 'price'))
-    percents = dict(ItemPlanPercent.objects.filter(year=BUDGET_YEAR).values_list('item_code', 'percent'))
+    percents = {c: (p, b) for c, p, b in ItemPlanPercent.objects.filter(year=BUDGET_YEAR)
+                .values_list('item_code', 'percent', 'basis')}
+    costs = _purchase_costs([r['item_code'] for r in rows if percents.get(r['item_code'], (0, ''))[1] == 'cost'])
+
+    def added(value, pct):
+        return (value * (100 + pct) / 100).quantize(Decimal('0.01'), ROUND_HALF_UP)
 
     def with_percent(code, price):
-        """The price with the item's percentage added (rounded to the cent, half up); unchanged without one."""
-        pct = percents.get(code)
-        if price is None or not pct:
-            return price
-        return (price * (100 + pct) / 100).quantize(Decimal('0.01'), ROUND_HALF_UP)
+        """The selling price with the item's percentage added, for a percentage kept on the selling price."""
+        pct, basis = percents.get(code, (None, ''))
+        return added(price, pct) if price is not None and pct and basis == 'price' else price
 
     for r in rows:
         code = r['item_code']
         month, price = last.get(code, (None, None))
         r['price_plain'] = price             # without the percentage: what a typed, then cleared, box returns to
+        r['price_original'] = saved.get(code, price)      # the price shown, before any percentage
         r['price_default'] = with_percent(code, price)
         r['price_month'] = calendar.month_abbr[month] if month else ''
         r['price_edited'] = code in saved
         r['budget_price'] = with_percent(code, saved[code]) if r['price_edited'] else r['price_default']
+        if code in costs:      # priced from the purchase cost: that replaces the average and a typed price
+            r['price_default'] = r['budget_price'] = added(costs[code], percents[code][0])
+            r['price_month'], r['price_edited'] = '', False
 
 
 @login_required
@@ -198,49 +207,167 @@ def save_plan_price(request):
             ItemAveragePrice.objects.update_or_create(
                 item_code=code, year=BUDGET_YEAR, defaults={'price': price, 'updated_by': request.user})
             ItemPlanPercent.objects.filter(item_code=code, year=BUDGET_YEAR).delete()
+            # the typed price is the new original: an earlier Apply must not be undone on top of it
+            ItemPlanPercentLog.objects.filter(item_code=code, year=BUDGET_YEAR, undone=False).update(undone=True)
     return JsonResponse({'ok': True, 'price': None if price is None else str(price)})
 
 
 PERCENT_MIN, PERCENT_MAX = Decimal('-90'), Decimal('500')
 
 
-@login_required
-@require_POST
-def save_plan_percent(request):
-    """POST percent + brand (one or more). Sets that percentage on every item of those brands (it replaces an
-    earlier one, so applying twice does not add up); 0 removes it. Only this tab uses it."""
-    if not can_edit_plan(request.user):
-        return JsonResponse({'ok': False, 'error': 'Only an admin can change the price.'}, status=403)
-    brands = [b.strip() for b in request.POST.getlist('brand') if b.strip()]
-    if not brands:
-        return JsonResponse({'ok': False, 'error': 'Select a brand first.'}, status=400)
-    try:
-        pct = Decimal(request.POST.get('percent', '').strip().replace(',', ''))
-        if not pct.is_finite() or pct != pct.quantize(Decimal('0.01')):
-            raise ArithmeticError
-    except (ArithmeticError, ValueError):
-        return JsonResponse({'ok': False, 'error': 'Enter a percentage with up to 2 decimals, e.g. 5 or -2.5.'}, status=400)
-    if not PERCENT_MIN <= pct <= PERCENT_MAX:
-        return JsonResponse({'ok': False, 'error': f'The percentage must be between {PERCENT_MIN} and {PERCENT_MAX}.'},
-                            status=400)
-    from django.http import QueryDict
+def _brand_codes(user, brands):
+    """Item codes of every item of these brands, as the 2027 tab lists them (the search box does not matter)."""
     from .item_monthly_sales_views import _filters       # imported here: that module imports this one
     params = QueryDict(mutable=True)
     params.setlist('brand', brands)
     params['year'] = str(PLAN_YEAR)
-    codes = [r['item_code'] for r in build_rows(_filters(SimpleNamespace(GET=params, user=request.user)))]
-    if not codes:
-        return JsonResponse({'ok': False, 'error': 'No items found for these brands.'}, status=400)
-    with transaction.atomic():
-        if pct == 0:
-            ItemPlanPercent.objects.filter(year=BUDGET_YEAR, item_code__in=codes).delete()
+    return [r['item_code'] for r in build_rows(_filters(SimpleNamespace(GET=params, user=user)))]
+
+
+def _pct_text(v):
+    """4.500000 -> '4.5%', -5 -> '-5%'."""
+    return f'{_plain_qty(v.quantize(Decimal("0.01"), ROUND_HALF_UP))}%'
+
+
+def _last_change(codes):
+    """The newest change of these items that can still be undone, or None."""
+    return (ItemPlanPercentLog.objects.filter(year=BUDGET_YEAR, item_code__in=codes, undone=False)
+            .select_related('updated_by').order_by('-id').first())
+
+
+def percent_status(codes):
+    """What the panel says about the items of the selected brands: the percentage applied now and the last change."""
+    saved = {c: (p, b) for c, p, b in ItemPlanPercent.objects.filter(year=BUDGET_YEAR, item_code__in=codes)
+             .values_list('item_code', 'percent', 'basis')}
+    counted = codes
+    if any(b == 'cost' for _p, b in saved.values()):       # an item without a cost cannot be priced from it
+        with_cost = _purchase_costs(codes)
+        counted = [c for c in codes if c in saved or c in with_cost]
+    values = {saved.get(c) for c in counted}
+    if len(values) > 1:
+        current = 'mixed (items have different percentages)'
+    else:
+        value = values.pop() if values else None
+        if value is None:
+            current = 'none'
+        elif value[1] == 'cost':
+            current = f'Purchase Cost {BUDGET_YEAR} {"-" if value[0] < 0 else "+"} {_pct_text(abs(value[0]))}'
         else:
-            ItemPlanPercent.objects.bulk_create(
-                [ItemPlanPercent(item_code=c, year=BUDGET_YEAR, percent=pct, updated_by=request.user,
-                                 updated_at=timezone.now()) for c in codes],
-                batch_size=500, update_conflicts=True, unique_fields=['item_code', 'year'],
-                update_fields=['percent', 'updated_by', 'updated_at'])
-    return JsonResponse({'ok': True, 'items': len(codes), 'percent': str(pct)})
+            current = _pct_text(value[0])
+    last = _last_change(codes)
+    text = ''
+    if last:
+        who = last.updated_by.username if last.updated_by else 'unknown'
+        text = f'{timezone.localtime(last.created_at):%d %b %H:%M}, {who}, {last.action}'
+    return {'current': current, 'last': text, 'any': bool(saved), 'undo': last.action if last else ''}
+
+
+def _set_percents(percents, user):
+    """{item_code: (percent, basis) or None}: save them (None removes the item's percentage)."""
+    ItemPlanPercent.objects.filter(year=BUDGET_YEAR, item_code__in=[c for c, p in percents.items() if p is None]).delete()
+    ItemPlanPercent.objects.bulk_create(
+        [ItemPlanPercent(item_code=c, year=BUDGET_YEAR, percent=p[0], basis=p[1], updated_by=user,
+                         updated_at=timezone.now()) for c, p in percents.items() if p is not None],
+        batch_size=500, update_conflicts=True, unique_fields=['item_code', 'year'],
+        update_fields=['percent', 'basis', 'updated_by', 'updated_at'])
+
+
+def _error(message, status=400):
+    return JsonResponse({'ok': False, 'error': message}, status=status)
+
+
+@login_required
+@require_POST
+def save_plan_percent(request):
+    """POST brand (one or more) + action:
+      apply (default): percent + mode. mode 'cost' (default) makes the price Purchase Cost + percent (items without
+                       a cost are left as they are). mode 'current' changes the price shown now by that percentage.
+      reset:           every item goes back to its original price.
+      undo:            the last apply / reset of these items is taken back.
+    Only the 2027 tab uses the percentages. Everything is saved, or nothing."""
+    if not can_edit_plan(request.user):
+        return _error('Only an admin can change the price.', 403)
+    brands = [b.strip() for b in request.POST.getlist('brand') if b.strip()]
+    if not brands:
+        return _error('Select a brand first.')
+    action = request.POST.get('action', 'apply')
+    mode = request.POST.get('mode', 'cost')
+    if action not in ('apply', 'reset', 'undo') or mode not in ('cost', 'current'):
+        return _error('Bad request.')
+    pct = ZERO
+    if action == 'apply':
+        try:
+            pct = Decimal(request.POST.get('percent', '').strip().replace(',', ''))
+            if not pct.is_finite() or pct != pct.quantize(Decimal('0.01')):
+                raise ArithmeticError
+        except (ArithmeticError, ValueError):
+            return _error('Enter a percentage with up to 2 decimals, e.g. 5 or -2.5.')
+        if not PERCENT_MIN <= pct <= PERCENT_MAX:
+            return _error(f'The percentage must be between {PERCENT_MIN} and {PERCENT_MAX}.')
+    codes = _brand_codes(request.user, brands)
+    if not codes:
+        return _error('No items found for these brands.')
+
+    with transaction.atomic():
+        if action == 'undo':
+            last = _last_change(codes)
+            if last is None:
+                return _error('There is nothing to undo for these brands.')
+            rows = ItemPlanPercentLog.objects.filter(batch=last.batch, item_code__in=codes, undone=False)
+            _set_percents({r.item_code: None if r.old_percent is None else (r.old_percent, r.old_basis)
+                           for r in rows}, request.user)
+            count = rows.update(undone=True)
+            return JsonResponse({'ok': True, 'items': count})
+
+        old = {c: (p, b) for c, p, b in ItemPlanPercent.objects.select_for_update()
+               .filter(year=BUDGET_YEAR, item_code__in=codes).values_list('item_code', 'percent', 'basis')}
+        from_cost = action == 'apply' and mode == 'cost'
+        costs = _purchase_costs(codes) if from_cost else {}
+        if from_cost and not costs:
+            return _error('None of these items has a purchase cost. Nothing was changed.')
+        changed = {}     # item_code -> the new (percentage, basis) or None, items whose price changes only
+        skipped = 0      # items without a purchase cost
+        for code in codes:
+            if from_cost:
+                if code not in costs:
+                    skipped += 1
+                    continue
+                new = (pct, 'cost')        # also with 0%: the price is then the cost
+            elif action == 'apply':        # from the price shown now
+                percent, basis = old.get(code, (ZERO, 'price'))
+                percent = (((100 + percent) * (100 + pct) / 100) - 100).quantize(Decimal('0.000001'), ROUND_HALF_UP)
+                if not PERCENT_MIN <= percent <= PERCENT_MAX:
+                    return _error(f'This would take item {code} beyond {PERCENT_MIN}% to {PERCENT_MAX}% of its '
+                                  f'{"purchase cost" if basis == "cost" else "original price"}. Nothing was changed.')
+                new = (percent, basis) if percent or basis == 'cost' else None
+            else:
+                new = None                 # reset
+            if new != old.get(code):
+                changed[code] = new
+        if changed:
+            if action == 'reset':
+                label = 'Reset to original'
+            else:
+                label = (f'{"+" if pct > 0 else ""}{_pct_text(pct)} '
+                         f'from {"purchase cost" if from_cost else "current price"}')
+            batch = uuid4().hex
+            ItemPlanPercentLog.objects.bulk_create(
+                [ItemPlanPercentLog(batch=batch, item_code=c, year=BUDGET_YEAR, action=label, updated_by=request.user,
+                                    old_percent=old[c][0] if c in old else None, new_percent=p[0] if p else None,
+                                    old_basis=old[c][1] if c in old else 'price', new_basis=p[1] if p else 'price')
+                 for c, p in changed.items()],
+                batch_size=500)
+            _set_percents(changed, request.user)
+    return JsonResponse({'ok': True, 'items': len(codes) - skipped, 'skipped': skipped, 'percent': str(pct)})
+
+
+def _purchase_costs(codes):
+    """{item_code: Purchase Cost of the budget year} of the items that have one above zero."""
+    if not codes:
+        return {}
+    rows = [{'item_code': c} for c in codes]
+    add_cost_columns(rows)
+    return {r['item_code']: r['budget_cost'] for r in rows if r['budget_cost'] and r['budget_cost'] > 0}
 
 
 def add_closing_stock(rows):
@@ -437,6 +564,9 @@ def qty_view(request, f, page_size, export, plan=False):
     year = f['selected_year']
     reader = data_request(request) if plan else request      # whose sales the figures are worked out from
     only_plan = page_access(request.user) == 'salesman'
+    pct_status = None
+    if plan and not export and f['brand_filter'] and can_edit_plan(request.user):
+        pct_status = percent_status(_brand_codes(request.user, f['brand_filter']))
     show_cost = plan and can_edit_budget(request.user)      # purchase costs are for admins only
 
     if export:
@@ -537,7 +667,7 @@ def qty_view(request, f, page_size, export, plan=False):
         'years': f['years'], 'selected_year': year,
         'brands': list(Items.objects.exclude(item_firm__isnull=True).exclude(item_firm='')
                        .values_list('item_firm', flat=True).distinct().order_by('item_firm')),
-        'salesmen': [] if only_plan else f['salesmen'], 'only_plan': only_plan,
+        'salesmen': [] if only_plan else f['salesmen'], 'only_plan': only_plan, 'pct_status': pct_status,
         'month_names': MONTH_NAMES_SHORT, 'view': 'qty', 'pmode': 'latest', 'plan': plan, 'show_cost': show_cost,
         'rows': page_rows, 'page_obj': page_obj, 'total_count': paginator.count,
         'querystring': params.urlencode(),

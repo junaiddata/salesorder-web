@@ -9,7 +9,7 @@ from django.test import Client, TestCase, override_settings
 from django.urls import reverse
 from openpyxl import load_workbook
 
-from .models import (ItemAveragePrice, ItemBudget, ItemClosingStock, ItemPlanPercent, Items, Role, SAPARCreditMemo, SAPARCreditMemoItem, SAPARInvoice,
+from .models import (ItemAveragePrice, ItemBudget, ItemClosingStock, ItemPlanPercent, ItemPlanPercentLog, Items, Role, SAPARCreditMemo, SAPARCreditMemoItem, SAPARInvoice,
                      SAPARInvoiceItem)
 
 PAGE = reverse('item_monthly_sales')
@@ -628,6 +628,11 @@ class SoldQtyTests(TestCase):
         self.client.post(save_stock, {'item': 'A1', 'stock': '7'})
         self.assertEqual(ItemClosingStock.objects.get().updated_by, self.admin)
 
+    def costs(self, a='2', b='2'):
+        """Purchase cost of A1 / B1 (C1 has none). 2 = their selling price, so the figures are easy to follow."""
+        Items.objects.filter(item_code='A1').update(item_cost=float(a))
+        Items.objects.filter(item_code='B1').update(item_cost=float(b))
+
     def percent(self, pct, *brands, client=None):
         return (client or self.client).post(reverse('item_monthly_sales_percent'), {'percent': pct, 'brand': list(brands)})
 
@@ -637,13 +642,14 @@ class SoldQtyTests(TestCase):
     def test_percent_on_the_price_of_selected_brands(self):
         from pypdf import PdfReader
         self.sale_2025()
+        self.costs()
         average = reverse('item_average_sales')
         page = lambda: re.sub(rb'csrfmiddlewaretoken" value="[^"]+', b'', self.client.get(average).content)
         before = page()
-        self.assertEqual(self.percent('5', 'ACME').json(), {'ok': True, 'items': 2, 'percent': '5'})   # A1 and C1
+        self.assertEqual(self.percent('5', 'ACME').json(), {'ok': True, 'items': 1, 'skipped': 1, 'percent': '5'})   # C1 has no cost
         rows = self.prices()
         self.assertEqual((rows['A1']['budget_price'], rows['B1']['budget_price']), (D('2.10'), D('2.00')))   # B1: ZED
-        self.assertIsNone(rows['C1']['budget_price'])                      # never sold: no price to add to
+        self.assertIsNone(rows['C1']['budget_price'])                      # no cost and never sold: nothing
         self.assertEqual(rows['A1']['sales_total'], D('189.00'))           # 90 x 2.10
         self.assertEqual(rows['A1']['price_default'], D('2.10'))
         self.assertFalse(rows['A1']['price_edited'])
@@ -664,37 +670,147 @@ class SoldQtyTests(TestCase):
         # applying again replaces it; two brands at once; 0 removes
         self.percent('10', 'ACME')
         self.assertEqual(self.prices()['A1']['budget_price'], D('2.20'))
-        self.assertEqual(self.percent('-50', 'ACME', 'ZED').json()['items'], 3)
+        self.assertEqual(self.percent('-50', 'ACME', 'ZED').json()['items'], 2)
         rows = self.prices()
         self.assertEqual((rows['A1']['budget_price'], rows['B1']['budget_price']), (D('1.00'), D('1.00')))
-        self.assertEqual(ItemPlanPercent.objects.count(), 3)
-        self.percent('0', 'ZED')
+        self.assertEqual(ItemPlanPercent.objects.count(), 2)
+        self.percent('0', 'ZED')                       # 0%: the price is the cost
         self.assertEqual((self.prices()['B1']['budget_price'], ItemPlanPercent.objects.count()), (D('2.00'), 2))
-        self.percent('0', 'ACME')
+        self.act('ACME', 'ZED', action='reset')
         self.assertFalse(ItemPlanPercent.objects.exists())
 
-    def test_percent_rounds_half_up_and_follows_typed_prices(self):
+    def act(self, *brands, **data):
+        return self.client.post(reverse('item_monthly_sales_percent'), {'brand': list(brands), **data})
+
+    def a1(self):
+        return self.prices()['A1']['budget_price']
+
+    def panel(self, *brands):
+        return self.client.get(PAGE, {'view': '2027', 'brand': list(brands)}).context['pct_status']
+
+    def test_percent_from_the_original_or_the_current_price(self):
+        self.sale_2025()                                                     # A1 original 2.00
+        self.costs()
+        self.act('ACME', percent='10')
+        self.assertEqual(self.a1(), D('2.20'))
+        self.act('ACME', percent='-5', mode='current')
+        self.assertEqual(self.a1(), D('2.09'))                               # 5% below what was shown
+        self.act('ACME', percent='-5', mode='current')
+        self.assertEqual(self.a1(), D('1.99'))                               # again: 1.9855
+        self.act('ACME', percent='-5', mode='cost')
+        self.assertEqual(self.a1(), D('1.90'))                               # 5% below the cost
+        before = ItemPlanPercentLog.objects.count()
+        self.act('ACME', percent='0', mode='current')                        # changes nothing
+        self.assertEqual((self.a1(), ItemPlanPercentLog.objects.count()), (D('1.90'), before))
+        self.act('ACME', percent='400')
+        resp = self.act('ACME', percent='50', mode='current')                # would be +650%
+        self.assertEqual(resp.status_code, 400)
+        self.assertIn('Nothing was changed', resp.json()['error'])
+        self.assertEqual(self.a1(), D('10.00'))
+        self.assertEqual(self.act('ACME', percent='5', mode='x').status_code, 400)
+
+    def test_undo_and_reset(self):
+        self.sale_2025()
+        self.costs()
+        self.assertEqual(self.panel('ACME'), {'current': 'none', 'last': '', 'any': False, 'undo': ''})
+        self.assertEqual(self.act('ACME', action='undo').status_code, 400)    # nothing to undo
+        self.act('ACME', percent='10')
+        self.act('ACME', percent='7')
+        status = self.panel('ACME')
+        self.assertEqual((status['current'], status['undo']), ('Purchase Cost 2027 + 7%', '+7% from purchase cost'))
+        self.assertIn('boss, +7% from purchase cost', status['last'])
+        self.act('ACME', action='undo')
+        self.assertEqual((self.a1(), self.panel('ACME')['current']), (D('2.20'), 'Purchase Cost 2027 + 10%'))
+        self.act('ACME', action='undo')
+        self.assertEqual((self.a1(), ItemPlanPercent.objects.count()), (D('2.00'), 0))
+        self.assertEqual(self.act('ACME', action='undo').status_code, 400)
+        # reset, and undo of a reset
+        self.act('ACME', 'ZED', percent='10')
+        self.act('ACME', action='reset')
+        self.assertEqual((self.a1(), self.prices()['B1']['budget_price']), (D('2.00'), D('2.20')))    # ZED not touched
+        self.assertEqual(self.panel('ACME', 'ZED')['current'], 'mixed (items have different percentages)')
+        self.act('ACME', action='undo')
+        self.assertEqual(self.a1(), D('2.20'))
+        # undo only touches the selected brands, even when the change covered more
+        self.act('ZED', action='undo')
+        self.assertEqual((self.a1(), self.prices()['B1']['budget_price']), (D('2.20'), D('2.00')))
+
+    def test_a_typed_price_is_not_undone_and_hover_shows_the_original(self):
+        self.sale_2025()
+        self.costs()
+        self.act('ACME', 'ZED', percent='10')
+        html = self.client.get(PAGE, {'view': '2027'}).content.decode()
+        self.assertIn('title="Original: 2.00"', html)
+        self.assertIn('value="2.20"', html)
+        self.client.post(reverse('item_monthly_sales_price'), {'item': 'A1', 'price': '2.50'})
+        self.assertIn('title="Original: 2.50"', self.client.get(PAGE, {'view': '2027'}).content.decode())
+        self.act('ACME', 'ZED', action='undo')                               # B1 is undone, the typed A1 is left alone
+        self.assertEqual((self.a1(), ItemPlanPercent.objects.count()), (D('2.50'), 0))
+        # salesmen see neither the panel nor the percentage history, and cannot undo or reset
+        self.act('ACME', percent='10')
+        self.client.force_login(self.salesman)
+        resp = self.client.get(PAGE, {'view': '2027', 'brand': 'ACME'})
+        self.assertIsNone(resp.context['pct_status'])
+        self.assertNotContains(resp, 'Currently applied')
+        for action in ('undo', 'reset'):
+            self.assertEqual(self.act('ACME', action=action).status_code, 403)
+
+    def test_price_is_purchase_cost_plus_percentage(self):
+        self.sale_2025()                                                  # A1 sells at 2.00
+        self.costs(a='10', b='20.50')
+        self.percent('25', 'ACME')
+        a = self.prices()['A1']
+        self.assertEqual((a['budget_price'], a['sales_total'], a['price_edited'], a['price_month']),
+                         (D('12.50'), D('1125.00'), False, ''))           # 10 + 25%, not 2.00 + 25%
+        self.percent('2.5', 'ZED')
+        self.assertEqual(self.prices()['B1']['budget_price'], D('21.01'))  # 20.5125, half up
+        # the typed Purchase Cost 2027 of Item Average Sales is the cost used; a later change of it follows
+        self.client.post(reverse('item_average_sales_cost'), {'item': 'A1', 'cost': '8'})
+        self.assertEqual(self.prices()['A1']['budget_price'], D('10.00'))
+        self.assertEqual(ItemPlanPercent.objects.get(item_code='A1').basis, 'cost')
+        # a typed selling price is replaced on this tab by an Apply from cost, and stays saved for the other page
+        save_price = reverse('item_monthly_sales_price')
+        self.client.post(save_price, {'item': 'A1', 'price': '30'})
+        self.assertEqual(self.prices()['A1']['budget_price'], D('30.00'))
+        self.percent('50', 'ACME')
+        self.assertEqual(self.prices()['A1']['budget_price'], D('12.00'))
+        self.assertEqual(ItemAveragePrice.objects.get(item_code='A1').price, D('30.00'))
+        self.act('ACME', action='reset')
+        self.assertEqual(self.prices()['A1']['budget_price'], D('30.00'))
+        # no item of the brand has a cost: refused; a cost removed later falls back to the selling price
+        Items.objects.filter(item_code='B1').update(item_cost=0)
+        resp = self.percent('5', 'ZED')
+        self.assertEqual(resp.status_code, 400)
+        self.assertIn('purchase cost', resp.json()['error'])
+        self.assertEqual(self.prices()['B1']['budget_price'], D('2.00'))
+
+    def test_a_percentage_saved_on_the_selling_price_keeps_working(self):
+        self.sale_2025()
+        self.costs(a='10')
+        ItemPlanPercent.objects.create(item_code='A1', year=2027, percent=D('10'))      # saved before the cost formula
+        self.assertEqual(self.a1(), D('2.20'))
+        self.assertEqual(self.panel('ACME')['current'], 'mixed (items have different percentages)')   # C1 has none
+        self.act('ACME', percent='-5', mode='current')
+        self.assertEqual(self.a1(), D('2.09'))
+        self.percent('10', 'ACME')
+        self.assertEqual(self.a1(), D('11.00'))
+        self.act('ACME', action='undo')                                   # back to the selling price kind
+        self.assertEqual((self.a1(), ItemPlanPercent.objects.get(item_code='A1').basis), (D('2.09'), 'price'))
+
+    def test_a_typed_price_cleared_returns_to_the_last_month_average(self):
         save_price = reverse('item_monthly_sales_price')
         self.sale_2025()
-        self.client.post(reverse('item_average_sales_price'), {'item': 'A1', 'price': '20.50'})     # typed: shared price
-        self.percent('2.5', 'ACME')
-        self.assertEqual(self.prices()['A1']['budget_price'], D('21.01'))     # 20.5125 -> 21.01
-        self.assertEqual(self.client.post(reverse('item_average_sales_price'), {'item': 'A1', 'price': ''}).status_code, 200)
-        # a price typed on this tab is the price shown: the item's percentage is dropped
-        self.assertEqual(self.client.post(save_price, {'item': 'A1', 'price': '30'}).json(), {'ok': True, 'price': '30.00'})
-        self.assertEqual((self.prices()['A1']['budget_price'], self.prices()['A1']['price_edited']), (D('30.00'), True))
-        self.assertFalse(ItemPlanPercent.objects.filter(item_code='A1').exists())
-        self.assertTrue(ItemPlanPercent.objects.filter(item_code='C1').exists())   # others keep theirs
-        # cleared: back to the last month avg, with the percentage of an item that has one
+        self.costs(a='10')
         self.percent('10', 'ACME')
-        self.assertEqual(self.client.post(save_price, {'item': 'A1', 'price': ''}).json(), {'ok': True, 'price': None})
-        a = self.prices()['A1']
-        self.assertEqual((a['budget_price'], a['price_default'], a['price_edited']), (D('2.20'), D('2.20'), False))
         html = self.client.get(PAGE, {'view': '2027'}).content.decode()
-        self.assertIn('data-default="2.20" data-plain="2.00"', html)    # the script uses plain after a typed price
+        self.assertIn('data-default="11.00" data-plain="2.00"', html)
+        self.client.post(save_price, {'item': 'A1', 'price': '30'})
+        self.assertEqual(self.client.post(save_price, {'item': 'A1', 'price': ''}).json(), {'ok': True, 'price': None})
+        self.assertEqual(self.a1(), D('2.00'))
 
     def test_percent_panel_is_for_admins_and_validated(self):
         self.sale_2025()
+        self.costs()
         resp = self.client.get(PAGE, {'view': '2027'})
         self.assertContains(resp, 'id="pct-panel"')
         self.assertContains(resp, 'id="pct-input" type="text" inputmode="decimal" maxlength="8" placeholder="e.g. 5" autocomplete="off" disabled')
