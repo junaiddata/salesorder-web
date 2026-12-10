@@ -111,6 +111,7 @@ class CommercialInvoiceTests(TestCase):
         self.assertNotIn('FREE SAMPLE', text)
         self.assertIn('85161080 : ARISTON BRAND ELECTRIC STORAGE WATER HEATERS', text)
         self.assertNotIn('TIN NO.:', text)             # issuing bank TIN left blank
+        self.assertIn('260318110056219', text)          # default IRC number
         self.assertNotIn('Page 1/1', text)
         # order: CFR total, freight, FOB
         i1, i2, i3 = (text.index(k) for k in ('CFR CHATTOGRAM, BANGLADESH', 'FREIGHT CHARGES', 'FOB CHARGES'))
@@ -121,13 +122,15 @@ class CommercialInvoiceTests(TestCase):
     def test_edited_invoice_number_and_bank_tin(self):
         self.client.get(self.url)
         self.client.post(self.url, {'invoice_date': '2026-11-20', 'invoice_no': 'INV/55',
-                                    'issuing_bank_tin': '555666777'})
+                                    'issuing_bank_tin': '555666777', 'irc_number': '999000111'})
         self.client.post(self.url, {'action': 'refresh'})
         ci = BangladeshCommercialInvoice.objects.get()
         self.assertEqual((ci.invoice_no, ci.pi_ref_no), ('INV/55', 'BD/IMAA/2026/07A'))
         _, text = self._text()
         self.assertIn('INV/55', text)
         self.assertIn('TIN NO.: 555666777', text)
+        self.assertIn('999000111', text)
+        self.assertNotIn('260318110056219', text)
         self.client.post(self.url, {'invoice_date': '2026-11-20', 'invoice_no': ''})
         ci.refresh_from_db()
         self.assertEqual(ci.invoice_no, 'INV/55')      # a blank number is ignored

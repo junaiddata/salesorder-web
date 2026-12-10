@@ -209,7 +209,7 @@ def _legal(ci):
     ref, d = _t(ci.pi_ref_no), _date(ci.pi_date)
     return [
         _p(f'<b>MERCHANDISE IS OF {origin} ORIGIN</b>', S_NOTE),
-        _p(f'IRC NUMBER <b>{IRC_NUMBER}</b>, H.S CODE NUMBER <b>{hs}</b>.', S_NOTE),
+        _p(f'IRC NUMBER <b>{_t(ci.irc_number) or IRC_NUMBER}</b>, H.S CODE NUMBER <b>{hs}</b>.', S_NOTE),
         _p('WE CERTIFY THAT THE QUALITY, QUANTITY, UNIT PRICE AND ALL OTHER TERMS, CONDITIONS AND SPECIFICATIONS OF '
            f'THE GOODS AS PER BENEFICIARY\'S PROFORMA INVOICE NO <b>{ref}</b> DATE <b>{d}</b>.', S_NOTE),
         _p('IMPORT UNDER CFR', S_NOTE),
