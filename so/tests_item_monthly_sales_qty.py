@@ -1,5 +1,6 @@
 """Item Monthly Sales > Sold Qty tab and the proposed 2027 budgets of all three tabs."""
 import io
+import re
 from datetime import date
 from decimal import Decimal as D
 
@@ -8,7 +9,7 @@ from django.test import Client, TestCase, override_settings
 from django.urls import reverse
 from openpyxl import load_workbook
 
-from .models import (ItemBudget, ItemClosingStock, Items, Role, SAPARCreditMemo, SAPARCreditMemoItem, SAPARInvoice,
+from .models import (ItemAveragePrice, ItemBudget, ItemClosingStock, ItemPlanPercent, Items, Role, SAPARCreditMemo, SAPARCreditMemoItem, SAPARInvoice,
                      SAPARInvoiceItem)
 
 PAGE = reverse('item_monthly_sales')
@@ -95,6 +96,7 @@ class SoldQtyTests(TestCase):
         self.assertEqual(by_salesman['A1']['total'], D(13))
 
     def test_salesman_sees_only_own_sales_but_the_whole_budget(self):
+        self.scoped_user()
         self.save('B1', '50')
         self.client.force_login(self.salesman)
         rows = self.rows()
@@ -146,6 +148,7 @@ class SoldQtyTests(TestCase):
         self.assertEqual(by_code['C1'][15:], (None, None, 40))
 
     def test_avg_qty_is_the_item_average_sales_figure(self):
+        self.scoped_user()
         for year, number, qty, salesman in ((2024, 'O1', 100, 'KADER'), (2025, 'O2', 200, 'OTHER'),
                                             (2023, 'O3', 999, 'KADER')):                    # 2023 is not counted
             self._doc(SAPARInvoice, SAPARInvoiceItem, number, 2, self.a, qty, salesman)
@@ -204,26 +207,79 @@ class SoldQtyTests(TestCase):
         rows = self.client.get(PAGE, {'view': '2027', 'brand': 'ZED'}).context['rows']
         self.assertEqual([r['item_code'] for r in rows], ['B1'])
 
-    def test_2027_tab_is_for_admins_only(self):
+    def test_a_salesman_has_the_2027_tab_only_with_company_figures(self):
         self.sale_2025()
-        self.assertIn('class="on">Proposed Qty for 2027</a>', self.client.get(PAGE, {'view': '2027'}).content.decode())
-        self.client.force_login(self.salesman)                       # anyone else is sent to the Sold Qty tab
-        for params, location in (({'view': '2027'}, '?view=qty'),
-                                 ({'view': '2027', 'export': 'xlsx'}, '?view=qty'),
-                                 ({'view': '2027', 'export': 'pdf', 'col': 'brand', 'totals': '1', 'brand': 'ACME'},
-                                  '?brand=ACME&view=qty')):
+        self.percent('10', 'ACME')
+        self.client.post(reverse('item_monthly_sales_closing_stock'), {'item': 'A1', 'stock': '7'})
+        Items.objects.filter(item_code='A1').update(item_cost=11.57)
+        admin = self.prices()
+        self.assertTrue(admin['A1']['sold'])
+        User.objects.filter(pk=self.salesman.pk).update(username='nobody')     # a salesman without any sale of their own
+        self.client.force_login(User.objects.get(pk=self.salesman.pk))
+        resp = self.client.get(PAGE, {'view': '2027'})
+        rows = {r['item_code']: r for r in resp.context['rows']}
+        for code, row in admin.items():                     # the same figures as the admin, costs aside
+            for key in ('total', 'avg_qty', 'budget_price', 'sales_total', 'sales_avg', 'closing_stock', 'm'):
+                self.assertEqual(rows[code][key], row[key], (code, key))
+        self.assertNotIn('current_cost', rows['A1'])
+        html = resp.content.decode()
+        for hidden in ('11.57', 'Current<br>Cost', 'class="budget-input"', 'id="pct-panel"', '>Sales Amount</a>',
+                       '>Average Unit Selling Price</a>', '>Sold Qty</a>'):
+            self.assertNotIn(hidden, html)
+        self.assertIn('>Proposed Qty for 2027</a>', html)
+        self.assertIn('<div class="field" style="display:none">', html)                # no salesman filter
+        ws = self.plan_sheet(totals='1')
+        self.assertFalse([c for row in ws.iter_rows() for c in row if 'Cost' in str(c.value)])
+        self.assertEqual({r[0].value: r[15].value for r in ws.iter_rows(min_row=2)}['A1'], 90)
+        text, _ = self.plan_pdf(brand='ACME')
+        self.assertIn('A1', text)
+        self.assertNotIn('Cost', text)
+        # every other way in leads to the 2027 tab; the drill-down and the saves are refused
+        for params, query in (({}, '?view=2027'), ({'view': 'qty', 'export': 'xlsx'}, '?view=2027'),
+                              ({'view': 'price', 'brand': 'ACME', 'year': '2024'}, '?brand=ACME&view=2027'),
+                              ({'view': '2027', 'salesman': 'KADER'}, '?view=2027')):
             resp = self.client.get(PAGE, params)
-            self.assertEqual((resp.status_code, resp['Location']), (302, PAGE + location), params)
-        resp = self.client.get(PAGE, {'view': '2027'}, follow=True)
-        self.assertEqual(resp.status_code, 200)
-        self.assertFalse(resp.context['plan'])
-        for view in ('', 'amount', 'price', 'qty'):
+            self.assertEqual((resp.status_code, resp['Location']), (302, PAGE + query), params)
+        self.assertEqual(self.client.get(reverse('item_monthly_sales_lines'), {'item': 'A1', 'month': 2}).status_code, 403)
+        self.assertEqual(self.percent('5', 'ACME').status_code, 403)
+        # Item Average Sales still limits the salesman to their own sales
+        self.assertEqual(self.client.get(reverse('item_average_sales')).status_code, 200)
+
+    def test_salesman_home_links_to_the_2027_tab(self):
+        link = reverse('item_monthly_sales') + '?view=2027'
+        self.client.force_login(self.salesman)
+        self.assertContains(self.client.get(reverse('sales_home')), f'href="{link}"')
+        self.client.force_login(self._user('alabamasiyab', 'Salesman'))
+        self.assertNotContains(self.client.get(reverse('sales_home')), link)
+
+    def test_alabama_accounts_cannot_open_the_page(self):
+        self.sale_2025()
+        for name, role in (('alabamakadhar', 'Salesman'), ('alabamaadmin', 'Admin')):
+            self.client.force_login(self._user(name, role))
+            for params in ({}, {'view': 'qty'}, {'view': '2027'}, {'view': '2027', 'export': 'xlsx'}):
+                self.assertEqual(self.client.get(PAGE, params).status_code, 403, (name, params))
+            self.assertEqual(self.client.get(reverse('item_monthly_sales_lines'), {'item': 'A1'}).status_code, 403)
+            for url, data in (('item_monthly_sales_price', {'item': 'A1', 'price': '1'}),
+                              ('item_monthly_sales_percent', {'percent': '5', 'brand': 'ACME'}),
+                              ('item_monthly_sales_closing_stock', {'item': 'A1', 'stock': '1'}),
+                              ('item_monthly_sales_budget', {'item': 'A1', 'qty': '1'})):
+                self.assertEqual(self.client.post(reverse(url), data).status_code, 403, (name, url))
+        self.assertFalse(ItemClosingStock.objects.exists() or ItemPlanPercent.objects.exists() or ItemBudget.objects.exists())
+
+    def test_other_roles_keep_the_other_tabs_without_the_2027_tab(self):
+        self.sale_2025()
+        self.scoped_user()
+        self.client.force_login(self.salesman)
+        resp = self.client.get(PAGE, {'view': '2027'})
+        self.assertEqual((resp.status_code, resp['Location']), (302, PAGE + '?view=qty'))
+        for view in ('amount', 'price', 'qty'):
             html = self.client.get(PAGE, {'view': view}).content.decode()
-            self.assertNotIn('Proposed Qty for 2027', html, view)              # the tab is not offered
-            self.assertIn('Sold Qty', html, view)
-        self.assertEqual(self.client.get(PAGE, {'view': 'qty'}).status_code, 200)
-        self.client.force_login(self.root)                           # a superuser is an admin here too
-        self.assertEqual(self.client.get(PAGE, {'view': '2027'}).status_code, 200)
+            self.assertNotIn('Proposed Qty for 2027', html, view)
+            self.assertIn('>Sold Qty</a>', html, view)
+
+    def scoped_user(self):
+        """Make 'kader' a user who is neither admin nor salesman: the other tabs, limited to their own sales."""
+        Role.objects.filter(user=self.salesman).update(role='Staff')
 
     def test_2027_tab_excel_and_pdf(self):
         from pypdf import PdfReader
@@ -336,6 +392,7 @@ class SoldQtyTests(TestCase):
         self.assertNotIn('11.57', text)
 
     def test_qty_typed_on_item_average_sales_is_used_here(self):
+        self.scoped_user()
         save_qty = reverse('item_average_sales_qty')
         self.sale_2025()
         self.assertEqual(self.client.post(save_qty, {'item': 'A1', 'qty': '200'}).status_code, 200)
@@ -356,6 +413,7 @@ class SoldQtyTests(TestCase):
         self.assertEqual(self.rows()['A1']['avg_qty'], D('34.33'))
 
     def test_sales_amount_totals_by_month_and_year(self):
+        self.scoped_user()
         self.sale_2025()                                                   # A1: 90 x 2 in Feb 2025
         self._doc(SAPARInvoice, SAPARInvoiceItem, 'Y1', 6, self.a, 20, 'KADER')
         SAPARInvoice.objects.filter(invoice_number='Y1').update(posting_date=date(2024, 6, 5))
@@ -570,6 +628,96 @@ class SoldQtyTests(TestCase):
         self.client.post(save_stock, {'item': 'A1', 'stock': '7'})
         self.assertEqual(ItemClosingStock.objects.get().updated_by, self.admin)
 
+    def percent(self, pct, *brands, client=None):
+        return (client or self.client).post(reverse('item_monthly_sales_percent'), {'percent': pct, 'brand': list(brands)})
+
+    def prices(self, **params):
+        return {r['item_code']: r for r in self.client.get(PAGE, {'view': '2027', **params}).context['rows']}
+
+    def test_percent_on_the_price_of_selected_brands(self):
+        from pypdf import PdfReader
+        self.sale_2025()
+        average = reverse('item_average_sales')
+        page = lambda: re.sub(rb'csrfmiddlewaretoken" value="[^"]+', b'', self.client.get(average).content)
+        before = page()
+        self.assertEqual(self.percent('5', 'ACME').json(), {'ok': True, 'items': 2, 'percent': '5'})   # A1 and C1
+        rows = self.prices()
+        self.assertEqual((rows['A1']['budget_price'], rows['B1']['budget_price']), (D('2.10'), D('2.00')))   # B1: ZED
+        self.assertIsNone(rows['C1']['budget_price'])                      # never sold: no price to add to
+        self.assertEqual(rows['A1']['sales_total'], D('189.00'))           # 90 x 2.10
+        self.assertEqual(rows['A1']['price_default'], D('2.10'))
+        self.assertFalse(rows['A1']['price_edited'])
+        html = self.client.get(PAGE, {'view': '2027'}).content.decode()
+        self.assertIn('value="2.10"', html)
+        self.assertNotIn('5%', html.split('<tbody>')[1])                    # nothing in the table says a % was added
+        # nothing else moves: the saved prices, Item Average Sales and the other tabs
+        self.assertFalse(ItemAveragePrice.objects.exists())
+        self.assertEqual(page(), before)
+        self.assertEqual(self.client.get(PAGE, {'view': 'qty'}).status_code, 200)
+        # Excel and PDF show the final price only
+        ws = self.plan_sheet(col=['budget_price', 'sales_total'])
+        self.assertEqual({r[0].value: (r[1].value, r[2].value) for r in ws.iter_rows(min_row=2, max_row=4)},
+                         {'A1': (2.1, 189), 'B1': (2, None), 'C1': (None, None)})
+        text, _ = self.plan_pdf(col=['budget_price'])
+        self.assertIn('2.10', text)
+        self.assertNotIn('%', text)
+        # applying again replaces it; two brands at once; 0 removes
+        self.percent('10', 'ACME')
+        self.assertEqual(self.prices()['A1']['budget_price'], D('2.20'))
+        self.assertEqual(self.percent('-50', 'ACME', 'ZED').json()['items'], 3)
+        rows = self.prices()
+        self.assertEqual((rows['A1']['budget_price'], rows['B1']['budget_price']), (D('1.00'), D('1.00')))
+        self.assertEqual(ItemPlanPercent.objects.count(), 3)
+        self.percent('0', 'ZED')
+        self.assertEqual((self.prices()['B1']['budget_price'], ItemPlanPercent.objects.count()), (D('2.00'), 2))
+        self.percent('0', 'ACME')
+        self.assertFalse(ItemPlanPercent.objects.exists())
+
+    def test_percent_rounds_half_up_and_follows_typed_prices(self):
+        save_price = reverse('item_monthly_sales_price')
+        self.sale_2025()
+        self.client.post(reverse('item_average_sales_price'), {'item': 'A1', 'price': '20.50'})     # typed: shared price
+        self.percent('2.5', 'ACME')
+        self.assertEqual(self.prices()['A1']['budget_price'], D('21.01'))     # 20.5125 -> 21.01
+        self.assertEqual(self.client.post(reverse('item_average_sales_price'), {'item': 'A1', 'price': ''}).status_code, 200)
+        # a price typed on this tab is the price shown: the item's percentage is dropped
+        self.assertEqual(self.client.post(save_price, {'item': 'A1', 'price': '30'}).json(), {'ok': True, 'price': '30.00'})
+        self.assertEqual((self.prices()['A1']['budget_price'], self.prices()['A1']['price_edited']), (D('30.00'), True))
+        self.assertFalse(ItemPlanPercent.objects.filter(item_code='A1').exists())
+        self.assertTrue(ItemPlanPercent.objects.filter(item_code='C1').exists())   # others keep theirs
+        # cleared: back to the last month avg, with the percentage of an item that has one
+        self.percent('10', 'ACME')
+        self.assertEqual(self.client.post(save_price, {'item': 'A1', 'price': ''}).json(), {'ok': True, 'price': None})
+        a = self.prices()['A1']
+        self.assertEqual((a['budget_price'], a['price_default'], a['price_edited']), (D('2.20'), D('2.20'), False))
+        html = self.client.get(PAGE, {'view': '2027'}).content.decode()
+        self.assertIn('data-default="2.20" data-plain="2.00"', html)    # the script uses plain after a typed price
+
+    def test_percent_panel_is_for_admins_and_validated(self):
+        self.sale_2025()
+        resp = self.client.get(PAGE, {'view': '2027'})
+        self.assertContains(resp, 'id="pct-panel"')
+        self.assertContains(resp, 'id="pct-input" type="text" inputmode="decimal" maxlength="8" placeholder="e.g. 5" autocomplete="off" disabled')
+        self.assertNotContains(self.client.get(PAGE, {'view': '2027', 'brand': 'ACME'}), 'autocomplete="off" disabled')
+        self.assertContains(resp, 'id="pct-modal"')                           # the page's own dialog ...
+        self.assertNotContains(resp, 'window.confirm')                        # ... not the browser pop-up
+        for tab in ('amount', 'price', 'qty'):
+            self.assertNotContains(self.client.get(PAGE, {'view': tab}), 'id="pct-panel"')
+        for user in (self.salesman, self.root):
+            self.client.force_login(user)
+            self.assertEqual(self.percent('5', 'ACME').status_code, 403, user.username)
+            if user is self.root:
+                self.assertNotContains(self.client.get(PAGE, {'view': '2027'}), 'id="pct-panel"')
+            self.assertEqual(self.client.post(reverse('item_monthly_sales_price'), {'item': 'A1', 'price': '1'}).status_code, 403)
+        self.client.force_login(self.admin)
+        for pct, brands in (('', ['ACME']), ('abc', ['ACME']), ('5', []), ('5', ['']), ('1.234', ['ACME']), ('501', ['ACME']),
+                            ('-91', ['ACME']), ('nan', ['ACME']), ('5', ['NOSUCH'])):
+            self.assertEqual(self.percent(pct, *brands).status_code, 400, (pct, brands))
+        self.assertEqual(self.client.get(reverse('item_monthly_sales_percent')).status_code, 405)
+        self.assertFalse(ItemPlanPercent.objects.exists())
+        self.assertEqual(self.percent('-90', 'ACME').status_code, 200)
+        self.assertEqual(self.percent('500', 'ACME').status_code, 200)
+
     def test_last_month_avg_selling_price_on_the_2027_tab(self):
         from pypdf import PdfReader
         save_price = reverse('item_average_sales_price')
@@ -673,6 +821,7 @@ class SoldQtyTests(TestCase):
         self.assertEqual((budget.qty, budget.amount, budget.unit_price), (None, 999999999999, D('1234.50')))
 
     def test_salesman_sees_but_cannot_change_amount_and_price(self):
+        self.scoped_user()
         self.post('A1', amount='1200')
         self.post('A1', unit_price='2.50')
         self.client.force_login(self.salesman)

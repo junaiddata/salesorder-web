@@ -26,14 +26,15 @@ from types import SimpleNamespace
 from django.contrib.auth.decorators import login_required
 from django.core.paginator import Paginator
 from django.db.models import Q
-from django.http import HttpResponse, JsonResponse
+from django.http import HttpResponse, HttpResponseForbidden, JsonResponse
 from django.shortcuts import redirect, render
 from django.urls import reverse
 
 from .brandwise_sales_analysis_views import MONTH_NAMES_SHORT, _net_value_expr
 from .item_monthly_sales_budget import LABELS, VIEW_FIELD, add_budget_cells, budgets_for, can_edit_budget
 from .item_monthly_sales_export import PDF_ROW_LIMIT, pdf_response, xlsx_response
-from .item_monthly_sales_qty import PLAN_VIEW, PLAN_YEAR, can_open_plan_tab, qty_view
+from .item_monthly_sales_qty import (PLAN_VIEW, PLAN_YEAR, can_open_plan_tab, data_request, page_access,
+                                     qty_view)
 from .models import Items, SAPARCreditMemo, SAPARCreditMemoItem, SAPARInvoice, SAPARInvoiceItem
 from .sap_salesorder_views import salesman_scope_q_salesorder
 
@@ -156,8 +157,18 @@ def item_monthly_sales(request):
 
     view = request.GET.get('view', '').strip().lower()
     view = view if view in ('price', 'qty', PLAN_VIEW) else 'amount'
+    access = page_access(request.user)
+    if access == 'blocked':
+        return HttpResponseForbidden('This page is not available for your account.')
+    if access == 'salesman' and (view != PLAN_VIEW or 'salesman' in request.GET):
+        # a salesman has the 2027 tab only, with the whole company's figures: no other tab, no salesman filter
+        params = request.GET.copy()
+        for key in ('view', 'page', 'export', 'col', 'totals', 'year', 'pmode', 'salesman'):
+            params.pop(key, None)
+        params['view'] = PLAN_VIEW
+        return redirect(f"{reverse('item_monthly_sales')}?{params.urlencode()}")
     if view == PLAN_VIEW and not can_open_plan_tab(request.user):
-        # the 2027 tab is for admins only: others get the Sold Qty tab with the same filters
+        # no 2027 tab for this account: the Sold Qty tab with the same filters
         params = request.GET.copy()
         for key in ('view', 'page', 'export', 'col', 'totals', 'year'):
             params.pop(key, None)
@@ -175,7 +186,7 @@ def item_monthly_sales(request):
     if view in ('qty', PLAN_VIEW):
         export = request.GET.get('export', '').strip().lower()
         plan = view == PLAN_VIEW
-        return qty_view(request, _plan_filters(request) if plan else f, page_size,
+        return qty_view(request, _plan_filters(data_request(request)) if plan else f, page_size,
                         export if export in ('xlsx', 'pdf') else '', plan=plan)
 
     items = {}  # item_code -> {'description', 'brand', 'm': [12 amounts]}
@@ -340,6 +351,8 @@ def item_monthly_sales(request):
 def item_monthly_sales_lines(request):
     """Every invoice line behind one unit-price cell (item + month; month=0 means the whole year).
     Same filters and the same user scope as the page. Read-only JSON, loaded when a cell is clicked."""
+    if page_access(request.user) in ('blocked', 'salesman'):     # the drill-down belongs to a tab they do not have
+        return JsonResponse({'error': 'Not available for your account.'}, status=403)
     f = _filters(request)
     item = request.GET.get('item', '').strip()
     try:

@@ -132,6 +132,13 @@
     .view-switch a.on { background: var(--primary); color: #fff; }
     .view-bar { display: flex; align-items: center; flex-wrap: wrap; gap: 12px; margin-bottom: 12px; }
     .view-bar .hint { font-size: 0.8rem; color: var(--text-secondary); }
+    .pct-panel { display: flex; align-items: center; flex-wrap: wrap; gap: 10px; padding: 10px 14px; margin-bottom: 12px; }
+    .pct-panel label { font-weight: 600; font-size: 0.85rem; }
+    .pct-panel input { width: 90px; padding: 7px 10px; border: 1px solid var(--border, #d6dbe3); border-radius: 8px; font: inherit; }
+    .pct-panel .hint { font-size: 0.8rem; color: var(--text-secondary); }
+    .pct-message { padding: 8px 12px; font-size: 0.92rem; line-height: 1.55; }
+    .pct-message strong { font-weight: 700; }
+    .pct-message .pct-sub { display: block; margin-top: 8px; font-size: 0.8rem; color: var(--text-secondary); }
     .chg-pos { color: #15803d; font-weight: 700; }
     .chg-neg { color: #b91c1c; font-weight: 700; }
     .chg-note { color: var(--text-secondary); font-size: 0.74rem; }
@@ -228,7 +235,7 @@
             </div>
           </div>
         </div>
-        <div class="field">
+        <div class="field"{% if only_plan %} style="display:none"{% endif %}>
           <label>Salesman</label>
           <div class="multi-select">
             <div class="select-box" id="salesman-trigger"><span id="salesman-text">All Salesmen</span></div>
@@ -261,9 +268,11 @@
 
     <div class="view-bar">
       <div class="view-switch">
+        {% if not only_plan %}
         <a href="?{{ qs_noview }}{% if qs_noview %}&{% endif %}view=amount" class="{% if view == 'amount' %}on{% endif %}">Sales Amount</a>
         <a href="?{{ qs_noview }}{% if qs_noview %}&{% endif %}view=price" class="{% if view == 'price' %}on{% endif %}">Average Unit Selling Price</a>
         <a href="?{{ qs_noview }}{% if qs_noview %}&{% endif %}view=qty" class="{% if view == 'qty' and not plan %}on{% endif %}">Sold Qty</a>
+        {% endif %}
         {% if can_open_plan %}<a href="?{{ qs_noview }}{% if qs_noview %}&{% endif %}view=2027" class="{% if plan %}on{% endif %}">Proposed Qty for 2027</a>{% endif %}
       </div>
       {% if view == 'price' %}
@@ -282,6 +291,28 @@
       <span class="hint">All items are listed, with or without sales. {{ budget_label }} is a quantity for the whole company{% if can_edit_budget %} &ndash; type a whole number and press Enter (clear the box to remove it){% endif %}. PDF without a brand filter lists only items with sales or a budget.</span>
       {% endif %}
     </div>
+
+    {% if plan and can_edit_budget %}
+    <div class="card pct-panel" id="pct-panel" data-url="{% url 'item_monthly_sales_percent' %}">
+      <label for="pct-input">Add % to Last Month Avg Selling Price</label>
+      <input id="pct-input" type="text" inputmode="decimal" maxlength="8" placeholder="e.g. 5" autocomplete="off"{% if not filters.brand_filter %} disabled{% endif %}>
+      <button class="btn btn-primary" type="button" id="pct-apply"{% if not filters.brand_filter %} disabled{% endif %}>Apply %</button>
+      <span class="hint" id="pct-note">{% if filters.brand_filter %}For every item of the selected brand{{ filters.brand_filter|length|pluralize }}: {{ filters.brand_filter|join:", " }}. A new % replaces the earlier one; 0 removes it.{% else %}Select a brand above and press Apply to use this.{% endif %}</span>
+    </div>
+    {{ filters.brand_filter|json_script:"pct-brands" }}
+    <div class="modal-bg" id="pct-modal">
+      <div class="modal fields" role="dialog" aria-modal="true" aria-labelledby="pct-title">
+        <div class="modal-head"><h3 id="pct-title">Confirm price change</h3>
+          <button type="button" class="modal-close" id="pct-close" aria-label="Close">&times;</button></div>
+        <div class="modal-body"><p class="pct-message" id="pct-message"></p></div>
+        <div class="modal-foot">
+          <span class="modal-error" id="pct-error" role="alert"></span>
+          <button type="button" class="btn btn-secondary" id="pct-cancel">Cancel</button>
+          <button type="button" class="btn btn-primary" id="pct-confirm">Apply</button>
+        </div>
+      </div>
+    </div>
+    {% endif %}
 
     {% if sales_boxes %}
     <section class="year-totals sales-budget" aria-label="Proposed sales budget of every item matching the filters">
@@ -358,7 +389,7 @@
               {% endif %}
               {% if view == 'qty' %}{% if r.avg_text %}<td class="col-avg{% if r.avg_qty < 0 %} neg{% endif %}">{{ r.avg_text }}{% if r.avg_edited %}<span class="budget-status">edited</span>{% endif %}</td>{% else %}<td class="col-avg zero">&ndash;</td>{% endif %}{% endif %}
               {% if plan %}{% if r.variance_text %}<td class="col-avg{% if r.variance < 0 %} neg{% endif %}">{{ r.variance_text }}</td>{% else %}<td class="col-avg zero">&ndash;</td>{% endif %}{% endif %}
-              {% if plan %}<td class="col-bud col-plan">{% if can_edit_budget %}<input type="text" inputmode="decimal" class="budget-input{% if r.price_edited %} edited{% endif %}" maxlength="16" autocomplete="off" aria-label="Last Month Avg Selling Price for {{ r.item_code }}" title="Last Month Avg {{ price_year }}: {{ r.price_default|default_if_none:'none' }}" data-item="{{ r.item_code }}" data-field="price" data-url="{% url 'item_average_sales_price' %}" data-default="{{ r.price_default|default_if_none:'' }}" data-total-qty="{{ r.total_attr }}" data-avg-qty="{{ r.avg_attr }}" value="{{ r.budget_price|default_if_none:'' }}"><span class="budget-status">{% if r.price_edited %}edited{% elif r.price_month %}({{ r.price_month }}){% endif %}</span>
+              {% if plan %}<td class="col-bud col-plan">{% if can_edit_budget %}<input type="text" inputmode="decimal" class="budget-input{% if r.price_edited %} edited{% endif %}" maxlength="16" autocomplete="off" aria-label="Last Month Avg Selling Price for {{ r.item_code }}" title="Last Month Avg {{ price_year }}: {{ r.price_default|default_if_none:'none' }}" data-item="{{ r.item_code }}" data-field="price" data-url="{% url 'item_monthly_sales_price' %}" data-default="{{ r.price_default|default_if_none:'' }}" data-plain="{{ r.price_plain|default_if_none:'' }}" data-total-qty="{{ r.total_attr }}" data-avg-qty="{{ r.avg_attr }}" value="{{ r.budget_price|default_if_none:'' }}"><span class="budget-status">{% if r.price_edited %}edited{% elif r.price_month %}({{ r.price_month }}){% endif %}</span>
                 {% elif r.price_text %}{{ r.price_text }}<span class="budget-status">{% if r.price_edited %}edited{% else %}({{ r.price_month }}){% endif %}</span>{% else %}<span class="zero">&ndash;</span>{% endif %}</td>{% endif %}
               {% if show_cost %}{% if r.current_cost_text %}<td class="col-avg">{{ r.current_cost_text }}</td>{% else %}<td class="col-avg zero">&ndash;</td>{% endif %}
               <td class="col-bud col-plan">{% if r.budget_cost_text %}{{ r.budget_cost_text }}{% if r.cost_edited %}<span class="budget-status">edited</span>{% endif %}{% else %}<span class="zero">&ndash;</span>{% endif %}</td>{% endif %}
@@ -823,6 +854,13 @@
               .then(function (r) {
                 return r.json().catch(function () { return {}; }).then(function (d) {
                   if (!r.ok || !d.ok) throw new Error(d.error || 'Reload the page and try again.');
+                  // a typed price drops the item's percentage on the server: clearing the box now goes back to
+                  // the price without it, so the screen must not keep the one the page was loaded with
+                  if (d[field] !== null && input.hasAttribute('data-plain')) {
+                    var plainPrice = input.getAttribute('data-plain');
+                    input.setAttribute('data-default', plainPrice);
+                    input.title = input.title.replace(/: [^:]*$/, ': ' + (plainPrice || 'none'));
+                  }
                   // every successful save counts in the totals, also one that a newer edit has overtaken
                   if (amounts) amounts.saved(d[field] === null ? input.getAttribute('data-default') : d[field]);
                   if (mine !== latest) return;
@@ -843,6 +881,74 @@
       });
     })();
   </script>
+  {% if plan %}
+  <script>
+    // ---- Add a % to the Last Month Avg Selling Price of the selected brands (this tab only) ----
+    (function () {
+      var panel = document.getElementById('pct-panel');
+      if (!panel) return;
+      var input = document.getElementById('pct-input'), button = document.getElementById('pct-apply');
+      var note = document.getElementById('pct-note');
+      var brands = JSON.parse(document.getElementById('pct-brands').textContent);
+      var token = document.querySelector('input[name="csrfmiddlewaretoken"]').value;
+      var modal = document.getElementById('pct-modal'), message = document.getElementById('pct-message');
+      var confirmBtn = document.getElementById('pct-confirm'), cancelBtn = document.getElementById('pct-cancel');
+      var closeBtn = document.getElementById('pct-close'), errorBox = document.getElementById('pct-error');
+      var busy = false, pending = '';
+      function el(tag, text, cls) { var n = document.createElement(tag); n.textContent = text; if (cls) n.className = cls; return n; }
+      function closeModal() { if (busy) return; modal.classList.remove('active'); button.focus(); }
+      function openModal(text, value) {
+        pending = text;
+        message.textContent = '';
+        if (value === 0) {
+          message.appendChild(document.createTextNode('Remove the percentage from every item of '));
+        } else {
+          message.appendChild(document.createTextNode('Add '));
+          message.appendChild(el('strong', value + '%'));
+          message.appendChild(document.createTextNode(' to the Last Month Avg Selling Price of every item of '));
+        }
+        message.appendChild(el('strong', brands.join(', ')));
+        message.appendChild(document.createTextNode('?'));
+        message.appendChild(el('span', 'This changes the price on this page only. Items without a price are not affected.', 'pct-sub'));
+        confirmBtn.textContent = value === 0 ? 'Remove' : 'Apply';
+        errorBox.textContent = '';
+        modal.classList.add('active');
+        confirmBtn.focus();
+      }
+      function apply() {
+        var text = input.value.trim().replace(/,/g, '');
+        if (busy || !brands.length) return;
+        if (!/^[-+]?\d+(\.\d{1,2})?$/.test(text)) { note.textContent = 'Enter a percentage like 5 or -2.5.'; input.focus(); return; }
+        openModal(text, parseFloat(text));
+      }
+      function save() {
+        if (busy) return;
+        busy = true; confirmBtn.disabled = cancelBtn.disabled = true; confirmBtn.textContent = 'Saving...'; errorBox.textContent = '';
+        var data = new URLSearchParams();
+        data.append('percent', pending);
+        brands.forEach(function (b) { data.append('brand', b); });
+        fetch(panel.getAttribute('data-url'), {method: 'POST', body: data, credentials: 'same-origin', headers: {'X-CSRFToken': token}})
+          .then(function (r) { return r.json().then(function (d) { return {ok: r.ok && d.ok, d: d}; }); })
+          .then(function (res) {
+            if (!res.ok) throw new Error(res.d.error || 'Not saved.');
+            window.location.reload();
+          })
+          .catch(function (err) {
+            busy = false; confirmBtn.disabled = cancelBtn.disabled = false;
+            confirmBtn.textContent = parseFloat(pending) === 0 ? 'Remove' : 'Apply';
+            errorBox.textContent = 'Not saved. ' + err.message;
+          });
+      }
+      confirmBtn.addEventListener('click', save);
+      cancelBtn.addEventListener('click', closeModal);
+      closeBtn.addEventListener('click', closeModal);
+      modal.addEventListener('click', function (e) { if (e.target === modal) closeModal(); });
+      document.addEventListener('keydown', function (e) { if (e.key === 'Escape' && modal.classList.contains('active')) closeModal(); });
+      button.addEventListener('click', apply);
+      input.addEventListener('keydown', function (e) { if (e.key === 'Enter') { e.preventDefault(); apply(); } });
+    })();
+  </script>
+  {% endif %}
   {% endif %}
 </body>
 </html>

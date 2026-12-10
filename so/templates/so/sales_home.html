@@ -364,6 +364,16 @@
                 <div class="action-title">Item Analysis</div>
                 <div class="action-description">Item Performance Analysis</div>
             </a>
+            {% if show_plan_2027 %}
+            <a href="{% url 'item_monthly_sales' %}?view=2027" class="action-button view-quotation">
+                <span class="live-badge-small">LIVE</span>
+                <div class="action-icon">
+                    <i class="fas fa-calendar-check"></i>
+                </div>
+                <div class="action-title">Proposed Qty for 2027</div>
+                <div class="action-description">2025 sales and 2027 budget by item</div>
+            </a>
+            {% endif %}
             <!-- <a href="{% url 'purchase_stock_requirement' %}" class="action-button view-quotation">
                 <span class="live-badge-small">LIVE</span>
                 <div class="action-icon">

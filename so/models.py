@@ -1686,6 +1686,23 @@ class ItemAverageQty(models.Model):
         return f'{self.item_code} {self.year}: {self.qty}'
 
 
+class ItemPlanPercent(models.Model):
+    """A percentage an admin added, on the 2027 tab of Item Monthly Sales, to the Last Month Avg Selling Price of
+    an item. Used by that tab only (its price, sales budgets and downloads); no other page reads it.
+    """
+    item_code = models.CharField(max_length=100)
+    year = models.PositiveSmallIntegerField()
+    percent = models.DecimalField(max_digits=7, decimal_places=2)
+    updated_by = models.ForeignKey(User, on_delete=models.SET_NULL, null=True, blank=True, related_name='+')
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        constraints = [models.UniqueConstraint(fields=['item_code', 'year'], name='uniq_item_plan_percent_item_year')]
+
+    def __str__(self):
+        return f'{self.item_code} {self.year}: {self.percent}%'
+
+
 class ItemClosingStock(models.Model):
     """Closing stock of an item at the end of a year, typed by an admin on the 2027 tab of Item Monthly Sales.
     Without a row nothing was entered. A company-wide figure: the store / salesman filters do not change it.

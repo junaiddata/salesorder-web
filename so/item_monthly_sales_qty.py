@@ -17,8 +17,10 @@ Kept apart from the Sales Amount / Unit Price code. Budget saving is in item_mon
     Admins also get Current Cost and Purchase Cost 2027 there: the figures and the saved costs of the Item
     Average Sales page, view only here (a cost is changed on that page). Their PDF is A3, A4 cannot hold the
     two extra columns.
-  * Only an admin (Role = Admin, or a superuser) can open the 2027 tab, its downloads included; anyone else
-    asking for ?view=2027 is sent to the Sold Qty tab and the tab is not offered to them.
+  * Who can open what (see page_access): an admin (Role = Admin, or a superuser) has every tab. A salesman
+    (Role = Salesman) has the 2027 tab only, view only and without costs, with the whole company's figures (not
+    limited to their own sales). Anyone else keeps the other tabs, limited as before, without the 2027 tab.
+    Alabama users cannot open this page at all.
   * Excel / PDF of the 2027 tab can be limited to some fields (?col=..., Item Code is always there) and can end
     with a totals row (?totals=1): months and quantities, not unit costs. The totals cover every matching item,
     also those a PDF without a brand filter does not list. Without these parameters every field is exported and
@@ -27,6 +29,9 @@ Kept apart from the Sales Amount / Unit Price code. Budget saving is in item_mon
     the newest Item Average Sales year having a selling price, within the same store / salesman filters and user
     scope. An admin can type a price instead: it is the "Avg Selling Price 2027" of Item Average Sales
     (ItemAveragePrice, saved through that page's endpoint), so a change on either page shows on both.
+  * A percentage an admin applies to the brands selected (ItemPlanPercent) raises (or lowers) the Last Month Avg
+    Selling Price of their items on this tab only: the column, the proposed sales budgets and the downloads show
+    the final price, nothing says a percentage was added, and no other page reads it.
   * Closing Stock 2026 (ItemClosingStock): a company-wide quantity per item that an admin types on the 2027 tab,
     empty until then (an empty box and a typed 0 differ). Only recorded, no calculation uses it. A PDF without a
     brand filter also lists items that have one.
@@ -40,10 +45,12 @@ import calendar
 import json
 from decimal import ROUND_HALF_UP, Decimal
 from io import BytesIO
+from types import SimpleNamespace
 from xml.sax.saxutils import escape
 
 from django.contrib.auth.decorators import login_required
 from django.core.paginator import Paginator
+from django.db import transaction
 from django.db.models import Sum
 from django.http import HttpResponse, JsonResponse
 from django.shortcuts import render
@@ -54,7 +61,7 @@ from .brandwise_sales_analysis_views import MONTH_NAMES_SHORT
 from .item_monthly_sales_budget import (BUDGET_YEAR, LABELS, _item_exists, add_budget_cells, budgets_for,
                                         can_edit_budget, parse_budget_value)
 from .item_monthly_sales_export import MONTHS, PDF_ROW_LIMIT
-from .models import ItemClosingStock, Items
+from .models import ItemAveragePrice, ItemClosingStock, ItemPlanPercent, Items
 
 BUDGET_LABEL = LABELS['qty']
 COST_LABELS = ['Current Cost', f'Purchase Cost {BUDGET_YEAR}']
@@ -64,9 +71,36 @@ PLAN_YEAR = 2025                 # the sales year it shows
 ZERO = Decimal('0')
 
 
+# stands in for the user where the 2027 tab reads sales for a salesman: it sees every salesman's, like an admin
+COMPANY_VIEWER = SimpleNamespace(is_superuser=True, username='')
+
+
+def page_access(user):
+    """'blocked' (Alabama users), 'admin', 'salesman' (the 2027 tab only) or 'other'."""
+    # imported here: only this check needs the catalog module
+    from .item_catalog_views import _is_alabama_user
+    if _is_alabama_user(user):
+        return 'blocked'
+    if user.is_superuser or can_edit_budget(user):
+        return 'admin'
+    role = getattr(user, 'role', None)
+    return 'salesman' if role is not None and role.role == 'Salesman' else 'other'
+
+
 def can_open_plan_tab(user):
-    """The 2027 tab is for admins only (for now)."""
-    return user.is_superuser or can_edit_budget(user)
+    return page_access(user) in ('admin', 'salesman')
+
+
+def can_edit_plan(user):
+    """Prices, percentages, closing stock and budgets of this page: Role = Admin, and not an Alabama account."""
+    return can_edit_budget(user) and page_access(user) != 'blocked'
+
+
+def data_request(request):
+    """The request to read the 2027 tab's sales with: for a salesman, as the whole company."""
+    if page_access(request.user) != 'salesman':
+        return request
+    return SimpleNamespace(GET=request.GET, user=COMPANY_VIEWER)
 
 
 def _qty_text(v):
@@ -116,19 +150,97 @@ def add_selling_prices(request, rows, only_these=False):
     budget_price (the price an admin typed, else price_default) and price_edited."""
     # imported here: item_average_sales_views imports this module
     from .item_average_sales_views import YEARS, _last_month_prices, _price_sums, _year_filters
-    from .models import ItemAveragePrice
 
     invoices = _year_filters(request, YEARS[-1])['inv_items_all']
     if only_these:      # one page of items: no need to add up the whole year
         invoices = invoices.filter(item_code__in=[r['item_code'] for r in rows])
     last = _last_month_prices(_price_sums(invoices))
     saved = dict(ItemAveragePrice.objects.filter(year=BUDGET_YEAR).values_list('item_code', 'price'))
+    percents = dict(ItemPlanPercent.objects.filter(year=BUDGET_YEAR).values_list('item_code', 'percent'))
+
+    def with_percent(code, price):
+        """The price with the item's percentage added (rounded to the cent, half up); unchanged without one."""
+        pct = percents.get(code)
+        if price is None or not pct:
+            return price
+        return (price * (100 + pct) / 100).quantize(Decimal('0.01'), ROUND_HALF_UP)
+
     for r in rows:
-        month, price = last.get(r['item_code'], (None, None))
-        r['price_default'] = price
+        code = r['item_code']
+        month, price = last.get(code, (None, None))
+        r['price_plain'] = price             # without the percentage: what a typed, then cleared, box returns to
+        r['price_default'] = with_percent(code, price)
         r['price_month'] = calendar.month_abbr[month] if month else ''
-        r['price_edited'] = r['item_code'] in saved
-        r['budget_price'] = saved[r['item_code']] if r['price_edited'] else price
+        r['price_edited'] = code in saved
+        r['budget_price'] = with_percent(code, saved[code]) if r['price_edited'] else r['price_default']
+
+
+@login_required
+@require_POST
+def save_plan_price(request):
+    """The price box of the 2027 tab: like the Item Average Sales price save (the same saved price), and it also
+    drops the item's percentage, so the price typed here is the price shown here."""
+    if not can_edit_plan(request.user):
+        return JsonResponse({'ok': False, 'error': 'Only an admin can change the price.'}, status=403)
+    code = request.POST.get('item', '').strip()
+    if not code or len(code) > 100 or 'price' not in request.POST:
+        return JsonResponse({'ok': False, 'error': 'Bad request.'}, status=400)
+    try:
+        price = parse_budget_value('unit_price', request.POST['price'])
+    except ValueError as exc:
+        return JsonResponse({'ok': False, 'error': str(exc)}, status=400)
+    if price is None:
+        ItemAveragePrice.objects.filter(item_code=code, year=BUDGET_YEAR).delete()
+    else:
+        if not _item_exists(code):
+            return JsonResponse({'ok': False, 'error': 'Unknown item.'}, status=400)
+        with transaction.atomic():
+            ItemAveragePrice.objects.update_or_create(
+                item_code=code, year=BUDGET_YEAR, defaults={'price': price, 'updated_by': request.user})
+            ItemPlanPercent.objects.filter(item_code=code, year=BUDGET_YEAR).delete()
+    return JsonResponse({'ok': True, 'price': None if price is None else str(price)})
+
+
+PERCENT_MIN, PERCENT_MAX = Decimal('-90'), Decimal('500')
+
+
+@login_required
+@require_POST
+def save_plan_percent(request):
+    """POST percent + brand (one or more). Sets that percentage on every item of those brands (it replaces an
+    earlier one, so applying twice does not add up); 0 removes it. Only this tab uses it."""
+    if not can_edit_plan(request.user):
+        return JsonResponse({'ok': False, 'error': 'Only an admin can change the price.'}, status=403)
+    brands = [b.strip() for b in request.POST.getlist('brand') if b.strip()]
+    if not brands:
+        return JsonResponse({'ok': False, 'error': 'Select a brand first.'}, status=400)
+    try:
+        pct = Decimal(request.POST.get('percent', '').strip().replace(',', ''))
+        if not pct.is_finite() or pct != pct.quantize(Decimal('0.01')):
+            raise ArithmeticError
+    except (ArithmeticError, ValueError):
+        return JsonResponse({'ok': False, 'error': 'Enter a percentage with up to 2 decimals, e.g. 5 or -2.5.'}, status=400)
+    if not PERCENT_MIN <= pct <= PERCENT_MAX:
+        return JsonResponse({'ok': False, 'error': f'The percentage must be between {PERCENT_MIN} and {PERCENT_MAX}.'},
+                            status=400)
+    from django.http import QueryDict
+    from .item_monthly_sales_views import _filters       # imported here: that module imports this one
+    params = QueryDict(mutable=True)
+    params.setlist('brand', brands)
+    params['year'] = str(PLAN_YEAR)
+    codes = [r['item_code'] for r in build_rows(_filters(SimpleNamespace(GET=params, user=request.user)))]
+    if not codes:
+        return JsonResponse({'ok': False, 'error': 'No items found for these brands.'}, status=400)
+    with transaction.atomic():
+        if pct == 0:
+            ItemPlanPercent.objects.filter(year=BUDGET_YEAR, item_code__in=codes).delete()
+        else:
+            ItemPlanPercent.objects.bulk_create(
+                [ItemPlanPercent(item_code=c, year=BUDGET_YEAR, percent=pct, updated_by=request.user,
+                                 updated_at=timezone.now()) for c in codes],
+                batch_size=500, update_conflicts=True, unique_fields=['item_code', 'year'],
+                update_fields=['percent', 'updated_by', 'updated_at'])
+    return JsonResponse({'ok': True, 'items': len(codes), 'percent': str(pct)})
 
 
 def add_closing_stock(rows):
@@ -148,7 +260,7 @@ def _plain_qty(v):
 @require_POST
 def save_closing_stock(request):
     """POST item + stock. An empty stock removes the saved one (nothing entered)."""
-    if not can_edit_budget(request.user):
+    if not can_edit_plan(request.user):
         return JsonResponse({'ok': False, 'error': 'Only an admin can change the closing stock.'}, status=403)
     code = request.POST.get('item', '').strip()
     if not code or len(code) > 100 or 'stock' not in request.POST:
@@ -323,6 +435,8 @@ def qty_view(request, f, page_size, export, plan=False):
     """The Sold Qty tab of item_monthly_sales, or the 2027 tab when plan (screen, Excel and PDF)."""
     rows = build_rows(f)
     year = f['selected_year']
+    reader = data_request(request) if plan else request      # whose sales the figures are worked out from
+    only_plan = page_access(request.user) == 'salesman'
     show_cost = plan and can_edit_budget(request.user)      # purchase costs are for admins only
 
     if export:
@@ -336,12 +450,12 @@ def qty_view(request, f, page_size, export, plan=False):
         wanted = request.GET.getlist('col') if plan else []     # choosing fields is for the 2027 tab only
         with_totals = plan and request.GET.get('totals') == '1'
         if export == 'xlsx':
-            add_average_qty(request, rows)
+            add_average_qty(reader, rows)
             add_variance(rows)
             if show_cost:
                 add_cost_columns(rows)
             if plan:
-                add_selling_prices(request, rows)
+                add_selling_prices(reader, rows)
                 add_sales_budgets(rows)
                 add_closing_stock(rows)
             totals = total_values(rows) if with_totals and rows else None
@@ -359,12 +473,12 @@ def qty_view(request, f, page_size, export, plan=False):
                 'Filter by brand first, or download the Excel file instead.',
                 status=400, content_type='text/plain')
         counted = matching if with_totals else rows
-        add_average_qty(request, counted)
+        add_average_qty(reader, counted)
         add_variance(counted)
         if show_cost:
             add_cost_columns(rows)
         if plan:
-            add_selling_prices(request, counted)
+            add_selling_prices(reader, counted)
             add_sales_budgets(counted)
         totals = total_values(matching) if with_totals and rows else None
         if totals and len(matching) > len(rows) and any(
@@ -379,9 +493,9 @@ def qty_view(request, f, page_size, export, plan=False):
     add_budget_cells(page_rows, 'qty')
     sales_boxes = []
     if plan:      # the totals above the table cover every matching item, so every row is worked out
-        add_average_qty(request, rows)
+        add_average_qty(reader, rows)
         add_variance(rows)
-        add_selling_prices(request, rows)
+        add_selling_prices(reader, rows)
         add_sales_budgets(rows)
         add_closing_stock(rows)
         sales_boxes = _sales_boxes(total_values(rows))
@@ -423,7 +537,7 @@ def qty_view(request, f, page_size, export, plan=False):
         'years': f['years'], 'selected_year': year,
         'brands': list(Items.objects.exclude(item_firm__isnull=True).exclude(item_firm='')
                        .values_list('item_firm', flat=True).distinct().order_by('item_firm')),
-        'salesmen': f['salesmen'],
+        'salesmen': [] if only_plan else f['salesmen'], 'only_plan': only_plan,
         'month_names': MONTH_NAMES_SHORT, 'view': 'qty', 'pmode': 'latest', 'plan': plan, 'show_cost': show_cost,
         'rows': page_rows, 'page_obj': page_obj, 'total_count': paginator.count,
         'querystring': params.urlencode(),

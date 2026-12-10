@@ -1947,7 +1947,9 @@ def sales_home(request):
             year_creditmemos.aggregate(total=Coalesce(Sum('doc_total_without_vat'), Decimal('0')))['total']
         )
         
+        from so.item_monthly_sales_qty import can_open_plan_tab
         return render(request, 'so/sales_home.html', {
+            'show_plan_2027': can_open_plan_tab(request.user),       # not for Alabama accounts
             'today_sales': today_sales or Decimal('0'),
             'month_sales': month_sales or Decimal('0'),
             'year_sales': year_sales or Decimal('0'),

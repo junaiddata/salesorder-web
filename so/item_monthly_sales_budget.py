@@ -98,7 +98,8 @@ def _item_exists(code):
 @require_POST
 def save_item_budget(request):
     """POST item + exactly one of qty / amount / unit_price. An empty value removes only that one."""
-    if not can_edit_budget(request.user):
+    from .item_monthly_sales_qty import can_edit_plan      # imported here: that module imports this one
+    if not can_edit_plan(request.user):
         return JsonResponse({'ok': False, 'error': 'Only an admin can change the budget.'}, status=403)
 
     code = request.POST.get('item', '').strip()
