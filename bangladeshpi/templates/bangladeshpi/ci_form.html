@@ -47,8 +47,8 @@
         <div class="card-x mb-3"><div class="card-x-body">
             <h5 class="mb-3">Invoice details</h5>
             <div class="grid-3">
-                <div class="field-x"><label class="label-x">Invoice No (from the PI)</label>
-                    <input type="text" class="input-x" value="{{ ci.invoice_no }}" readonly style="background:#f6f7fb"></div>
+                <div class="field-x"><label class="label-x">Invoice No <small class="u-muted">(starts as the PI no)</small></label>
+                    <input type="text" name="invoice_no" class="input-x" required maxlength="60" value="{{ ci.invoice_no }}"></div>
                 <div class="field-x"><label class="label-x">Dated</label>
                     <input type="date" name="invoice_date" class="input-x" required value="{{ ci.invoice_date|date:'Y-m-d' }}"></div>
                 <div class="field-x"><label class="label-x">Comm. Ref No</label>
@@ -75,6 +75,8 @@
                     <input type="text" name="container_no" class="input-x" value="{{ ci.container_no }}"></div>
                 <div class="field-x"><label class="label-x">Issuing bank's BIN no <small class="u-muted">(blank = 000483386-0202)</small></label>
                     <input type="text" name="issuing_bank_bin" class="input-x" value="{{ ci.issuing_bank_bin }}" placeholder="000483386-0202"></div>
+                <div class="field-x"><label class="label-x">Issuing bank's TIN no <small class="u-muted">(blank = not printed)</small></label>
+                    <input type="text" name="issuing_bank_tin" class="input-x" maxlength="40" value="{{ ci.issuing_bank_tin }}"></div>
                 <div class="field-x"><label class="label-x">HS code <small class="u-muted">(from the PI heading)</small></label>
                     <input type="text" name="hs_code" class="input-x" value="{{ ci.hs_code }}"></div>
             </div>

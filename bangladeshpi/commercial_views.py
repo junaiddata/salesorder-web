@@ -30,7 +30,8 @@ def _hs_from_pi(pi):
 def _fill_from_pi(ci, pi):
     """Copy everything the invoice takes from the PI (a snapshot). Weights already typed are kept."""
     old = {(l.code, l.description): l for l in ci.lines.all()} if ci.pk else {}
-    ci.invoice_no = pi.ref_no
+    if not ci.pk:
+        ci.invoice_no = pi.ref_no      # only at creation: it can be edited afterwards
     ci.pi_ref_no = pi.ref_no
     ci.pi_date = pi.date
     ci.country_of_origin = pi.country_of_origin
@@ -52,6 +53,11 @@ def _fill_from_pi(ci, pi):
         ))
         pos += 1
     BangladeshCommercialInvoiceLine.objects.bulk_create(new)
+
+
+def _file_part(number):
+    """A typed number made safe for a download file name."""
+    return re.sub(r'[^A-Za-z0-9._-]+', '-', number or '')
 
 
 def _date_or_none(value):
@@ -87,9 +93,11 @@ def ci_edit(request, pk):
 
         p = request.POST
         ci.invoice_date = _date_or_none(p.get('invoice_date')) or ci.invoice_date
+        ci.invoice_no = (p.get('invoice_no') or '').strip()[:60] or ci.invoice_no
         ci.comm_ref_no = (p.get('comm_ref_no') or '').strip()
         ci.pl_no = (p.get('pl_no') or '').strip()
         ci.issuing_bank_bin = (p.get('issuing_bank_bin') or '').strip()
+        ci.issuing_bank_tin = (p.get('issuing_bank_tin') or '').strip()
         ci.our_delivery = (p.get('our_delivery') or '').strip()
         ci.ref_our_ord_no = (p.get('ref_our_ord_no') or '').strip()
         ci.to_order_of = (p.get('to_order_of') or '').strip()
@@ -136,7 +144,7 @@ def ci_pdf(request, pk):
                        request.user.username, ci.invoice_no, ci.add_signature, ci.add_stamp)
     resp = HttpResponse(pdf, content_type='application/pdf')
     disp = 'inline' if request.GET.get('inline') == '1' else 'attachment'
-    resp['Content-Disposition'] = f'{disp}; filename="CommercialInvoice_{ci.invoice_no.replace("/", "-")}.pdf"'
+    resp['Content-Disposition'] = f'{disp}; filename="CommercialInvoice_{_file_part(ci.invoice_no)}.pdf"'
     resp['Cache-Control'] = 'no-store'
     return resp
 
@@ -156,6 +164,6 @@ def pl_pdf(request, pk):
                        request.user.username, ci.invoice_no, ci.add_signature, ci.add_stamp)
     resp = HttpResponse(pdf, content_type='application/pdf')
     disp = 'inline' if request.GET.get('inline') == '1' else 'attachment'
-    resp['Content-Disposition'] = f'{disp}; filename="PackingList_{packing_list_no(ci).replace("/", "-")}.pdf"'
+    resp['Content-Disposition'] = f'{disp}; filename="PackingList_{_file_part(packing_list_no(ci))}.pdf"'
     resp['Cache-Control'] = 'no-store'
     return resp

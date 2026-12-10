@@ -41,7 +41,8 @@ ALSO_NOTIFY_LINES = [
 DELIVERY_TERMS = 'CFR CHATTOGRAM SEAPORT, BANGLADESH'
 PACKING = 'CARDBOARD BOXES'
 SHIPMENT_TEXT = '1X40 HQ FCL'
-GOODS_NAME = 'ELECTRIC STORAGE WATER HEATERS'
+GOODS_NAME = 'ARISTON BRAND ELECTRIC STORAGE WATER HEATERS'
+HEADING_TEXT = f'85161080 : {GOODS_NAME}'   # row above the items; not the HS code printed elsewhere
 DEFAULT_HS_CODE = '8516.10.90'
 IRC_NUMBER = '260318110056219'
 APPLICANT_BIN = '000514371-0503'
@@ -173,9 +174,12 @@ def _items_table(ci):
         ('TOPPADDING', (0, 0), (-1, -1), 2.6), ('BOTTOMPADDING', (0, 0), (-1, -1), 2.6),
         ('LEFTPADDING', (0, 0), (-1, -1), 3), ('RIGHTPADDING', (0, 0), (-1, -1), 3),
     ]
+    r = len(rows)
+    rows.append(['', '', '', '', _p(f'<b>{HEADING_TEXT}</b>'), '', '', '', ''])
+    style.append(('SPAN', (4, r), (8, r)))
     for l in ci.lines.all():
         if l.kind != 'item':
-            continue                  # the PI's product heading row is not shown on the invoice
+            continue                  # the fixed heading above replaces the PI's heading row
         rows.append([
             _p(_t(l.pack if l.pack is not None else ''), S_CENTER),
             _p(_num(l.gross_kg), S_RIGHT), _p(_num(l.net_kg), S_RIGHT),
@@ -210,7 +214,8 @@ def _legal(ci):
            f'THE GOODS AS PER BENEFICIARY\'S PROFORMA INVOICE NO <b>{ref}</b> DATE <b>{d}</b>.', S_NOTE),
         _p('IMPORT UNDER CFR', S_NOTE),
         _p(f'APPLICANTS\' BIN: <b>{APPLICANT_BIN}</b> &nbsp;&amp;&nbsp; TIN NO: <b>{APPLICANT_TIN}</b> &nbsp;AND&nbsp; '
-           f'ISSUING BANK\'S BIN NO.: <b>{_t(ci.issuing_bank_bin) or ISSUING_BANK_BIN}</b>', S_NOTE),
+           f'ISSUING BANK\'S BIN NO.: <b>{_t(ci.issuing_bank_bin) or ISSUING_BANK_BIN}</b>'
+           + (f' &nbsp;&amp;&nbsp; TIN NO.: <b>{_t(ci.issuing_bank_tin)}</b>' if ci.issuing_bank_tin else ''), S_NOTE),
         _p(f'SHIPPING MARK: <b>{SHIPPING_MARK}</b> &nbsp;&nbsp;&nbsp;&nbsp; <b>FREIGHT PREPAID</b>', S_NOTE),
     ]
 
