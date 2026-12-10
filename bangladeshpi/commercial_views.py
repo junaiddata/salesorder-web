@@ -32,8 +32,8 @@ def _fill_from_pi(ci, pi):
     old = {(l.code, l.description): l for l in ci.lines.all()} if ci.pk else {}
     if not ci.pk:
         ci.invoice_no = pi.ref_no      # only at creation: it can be edited afterwards
+        ci.pi_date = pi.date           # same: the printed PI date can be edited
     ci.pi_ref_no = pi.ref_no
-    ci.pi_date = pi.date
     ci.country_of_origin = pi.country_of_origin
     ci.hs_code = _hs_from_pi(pi)
     ci.freight_charges = pi.bank_freight_charges or 0
@@ -94,6 +94,7 @@ def ci_edit(request, pk):
         p = request.POST
         ci.invoice_date = _date_or_none(p.get('invoice_date')) or ci.invoice_date
         ci.invoice_no = (p.get('invoice_no') or '').strip()[:60] or ci.invoice_no
+        ci.pi_date = _date_or_none(p.get('pi_date')) or ci.pi_date
         ci.comm_ref_no = (p.get('comm_ref_no') or '').strip()
         ci.pl_no = (p.get('pl_no') or '').strip()
         ci.issuing_bank_bin = (p.get('issuing_bank_bin') or '').strip()

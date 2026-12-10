@@ -51,6 +51,8 @@
                     <input type="text" name="invoice_no" class="input-x" required maxlength="60" value="{{ ci.invoice_no }}"></div>
                 <div class="field-x"><label class="label-x">Dated</label>
                     <input type="date" name="invoice_date" class="input-x" required value="{{ ci.invoice_date|date:'Y-m-d' }}"></div>
+                <div class="field-x"><label class="label-x">Proforma invoice date <small class="u-muted">(printed after "DATED")</small></label>
+                    <input type="date" name="pi_date" class="input-x" value="{{ ci.pi_date|date:'Y-m-d' }}"></div>
                 <div class="field-x"><label class="label-x">Comm. Ref No</label>
                     <input type="text" name="comm_ref_no" class="input-x" value="{{ ci.comm_ref_no }}"></div>
             </div>
