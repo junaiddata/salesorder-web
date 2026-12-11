@@ -4,7 +4,7 @@ from datetime import date
 from django.contrib.auth.models import User
 from django.test import TestCase
 
-from alabama.models import AlabamaSalesLine
+from alabama.models import AlabamaSalesLine, AlabamaSAPQuotation
 from so.models import Customer
 
 
@@ -51,3 +51,23 @@ class DashboardCalendarTests(TestCase):
         self.assertIn('01 Dec – 06 Dec', html)
         self.assertIn('1 credit memo', html)
         self.assertNotIn('Week of', html)
+
+
+class CombinedQuotationCalendarTests(TestCase):
+    def setUp(self):
+        self.client.force_login(User.objects.create_superuser('root', 'r@x.com', 'x'))
+
+    def weeks(self, month):
+        resp = self.client.get('/alabama/quotations/combined/', {'qcal_year': 2025, 'qcal_month': month})
+        return resp.context['combined_weekly_totals']
+
+    def test_week_rows_show_from_and_to(self):
+        AlabamaSAPQuotation.objects.create(q_number='Q1', posting_date=date(2025, 12, 5), customer_name='C',
+                                           document_total=100)
+        weeks = self.weeks(12)
+        self.assertEqual([w['label'] for w in weeks], ['01 Dec – 06 Dec', '08 Dec – 13 Dec', '15 Dec – 20 Dec',
+                                                       '22 Dec – 27 Dec', '29 Dec – 31 Dec'])
+        self.assertEqual((weeks[0]['quotation_count'], weeks[0]['total_value']), (1, 100))
+
+    def test_month_starting_on_sunday_has_no_empty_week(self):
+        self.assertEqual(self.weeks(6)[0]['label'], '02 Jun – 07 Jun')    # 1 Jun 2025 is a Sunday

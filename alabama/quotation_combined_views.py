@@ -280,15 +280,18 @@ def _alabama_combined_quotation_calendar_context(request):
             day_gp = cell['gp'] if cell else Decimal('0')
             day_count = cell['count'] if cell else 0
 
-            if day_date.weekday() == 0 or week_acc is None:
-                week_acc = {
-                    'label': f"Week of {day_date.strftime('%d %b')}",
-                    'total_value': Decimal('0'),
-                    'gp': Decimal('0'),
-                    'quotation_count': 0,
-                }
-                weekly_totals.append(week_acc)
+            # Weekly totals are Mon-Sat; Sundays never start or extend a week.
             if day_date.weekday() <= 5:
+                if day_date.weekday() == 0 or week_acc is None:
+                    week_acc = {
+                        'start': day_date,
+                        'end': day_date,
+                        'total_value': Decimal('0'),
+                        'gp': Decimal('0'),
+                        'quotation_count': 0,
+                    }
+                    weekly_totals.append(week_acc)
+                week_acc['end'] = day_date
                 week_acc['total_value'] += day_total
                 week_acc['gp'] += day_gp
                 week_acc['quotation_count'] += day_count
@@ -305,6 +308,9 @@ def _alabama_combined_quotation_calendar_context(request):
     for week in weekly_totals:
         _wv = float(week['total_value'])
         week['gp_pct'] = round(float(week['gp']) / _wv * 100, 1) if _wv else 0
+        week['label'] = week['start'].strftime('%d %b')
+        if week['end'] != week['start']:
+            week['label'] += f" – {week['end'].strftime('%d %b')}"
 
     return {
         'today': today,
