@@ -2,6 +2,7 @@ from django.views.decorators.csrf import csrf_exempt
 from django.db import transaction
 from django.shortcuts import render, redirect, get_object_or_404
 from django.contrib import messages
+from alabama.permissions import is_alabama_admin
 from .models import Quotation, QuotationItem, Customer, Salesman, Items, CustomerPrice
 from .models import Quotation, QuotationItem, CustomerPrice, Customer, Items, Salesman, QuotationLog
 from .utils import get_client_ip, label_network
@@ -34,6 +35,11 @@ QUOTATION_HEADER_FIELDS = (
 
 # Payment terms the quotation forms offer as tick boxes; the ticked ones are saved comma-separated in this order.
 PAYMENT_TERMS_CHOICES = ('LC', 'PDC', 'ADVANCE')
+
+
+def _can_decide_discount(user, quotation):
+    """Manager for any quotation; an Alabama admin for Alabama-division quotations only."""
+    return _is_manager_account(user) or (quotation.division == 'ALABAMA' and is_alabama_admin(user))
 
 
 def _quotation_header_values(post):
@@ -2448,7 +2454,7 @@ def view_quotation_details(request, quotation_id):
                 messages.success(request, 'License name updated. The new name will appear on the next PDF export.')
             return redirect('view_quotation_details', quotation_id=quotation_id)
 
-        elif action == 'approve_discount' and _is_manager_account(request.user):
+        elif action == 'approve_discount' and _can_decide_discount(request.user, quotation):
             quotation.discount_approval_status = 'APPROVED'
             update_fields = ['discount_approval_status']
 
@@ -2469,7 +2475,7 @@ def view_quotation_details(request, quotation_id):
             )
             return redirect('view_quotation_details', quotation_id=quotation_id)
 
-        elif action == 'reject_discount' and _is_manager_account(request.user):
+        elif action == 'reject_discount' and _can_decide_discount(request.user, quotation):
             quotation.discount_approval_status = 'REJECTED'
             quotation.save(update_fields=['discount_approval_status'])
             QuotationLog.objects.create(
@@ -2552,6 +2558,7 @@ def view_quotation_details(request, quotation_id):
         "total_margin": total_margin,
         "margin_percent": margin_percent,
         "is_manager": _is_manager_account(request.user),
+        "can_decide_discount": _can_decide_discount(request.user, quotation),
         "back_url": back_url,
         "source_email": source_email,
         "source_files": _source_files(quotation, source_email),

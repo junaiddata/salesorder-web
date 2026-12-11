@@ -1357,7 +1357,7 @@
                     {% if quotation.discount_type == 'PERCENT' %}{{ quotation.discount_value|floatformat:2 }}%{% else %}AED {{ quotation.discount_value|floatformat:2 }}{% endif %}
                     (AED {{ discount_amount|floatformat:2 }}) has been applied to this quotation. It cannot be converted to a sales order or exported until a manager approves or rejects the discount.
                 </p>
-                {% if is_manager %}
+                {% if can_decide_discount %}
                 <form method="post" style="margin: 0; display: inline-block;">
                     {% csrf_token %}
                     <input type="hidden" name="action" value="approve_discount">

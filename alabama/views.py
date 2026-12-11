@@ -10,6 +10,7 @@ from decimal import Decimal
 
 from .models import AlabamaSalesLine, AlabamaPurchaseLine, AlabamaSAPQuotation, AlabamaSAPQuotationItem, AlabamaSalesmanMapping
 from .item_sync import resolve_for_upload
+from .permissions import is_alabama_admin
 
 # Cache for salesman mappings; cleared when mappings are added/edited/deleted
 _salesman_mapping_cache = None
@@ -105,6 +106,16 @@ def alabama_salesman_scope_q(user, field='sales_employee'):
     if token:
         return Q(**{f'{field}__icontains': token})
     return Q(pk__in=[])
+
+
+def _doc_type_label(invoices, credit_memos):
+    """Dashboard text that says which kind of documents were counted, e.g. '3 invoices, 1 credit memo'."""
+    parts = []
+    if invoices or not credit_memos:
+        parts.append(f"{invoices:,} invoice{'' if invoices == 1 else 's'}")
+    if credit_memos:
+        parts.append(f"{credit_memos:,} credit memo{'' if credit_memos == 1 else 's'}")
+    return ', '.join(parts)
 
 
 @login_required
@@ -210,20 +221,26 @@ def home(request):
             day_sales = day_qs.aggregate(s=Sum('net_sales'))['s'] or Decimal('0')
             day_gp = day_qs.aggregate(s=Sum('gross_profit'))['s'] or Decimal('0')
             day_doc_count = _doc_count(day_qs)
+            day_credit_count = _doc_count(day_qs.filter(document_type='Credit Memo'))
+            day_invoice_count = day_doc_count - day_credit_count
 
-            # Weekly totals (Mon-Sat), mirroring the main home calendar.
-            if day_date.weekday() == 0 or week_acc is None:
-                week_acc = {
-                    'label': f"Week of {day_date.strftime('%d %b')}",
-                    'sales': Decimal('0'),
-                    'gp': Decimal('0'),
-                    'doc_count': 0,
-                }
-                weekly_totals.append(week_acc)
+            # Weekly totals (Mon-Sat), mirroring the main home calendar. Sundays never start or extend a week.
             if day_date.weekday() <= 5:
+                if day_date.weekday() == 0 or week_acc is None:
+                    week_acc = {
+                        'start': day_date,
+                        'end': day_date,
+                        'sales': Decimal('0'),
+                        'gp': Decimal('0'),
+                        'invoice_count': 0,
+                        'credit_count': 0,
+                    }
+                    weekly_totals.append(week_acc)
+                week_acc['end'] = day_date
                 week_acc['sales'] += day_sales
                 week_acc['gp'] += day_gp
-                week_acc['doc_count'] += day_doc_count
+                week_acc['invoice_count'] += day_invoice_count
+                week_acc['credit_count'] += day_credit_count
 
             month_days.append({
                 'day': day_num,
@@ -232,6 +249,9 @@ def home(request):
                 'sales': day_sales,
                 'gp': day_gp,
                 'doc_count': day_doc_count,
+                'invoice_count': day_invoice_count,
+                'credit_count': day_credit_count,
+                'doc_label': _doc_type_label(day_invoice_count, day_credit_count),
                 'gp_pct': _gp_pct(day_gp, day_sales),
                 'has_sales': bool(day_sales and day_sales > 0),
             })
@@ -245,12 +265,17 @@ def home(request):
     day_cells = [d for d in month_days if not d.get('is_empty_cell')]
     calendar_grid_month_sales = sum((d['sales'] for d in day_cells), Decimal('0'))
     calendar_grid_month_gp = sum((d['gp'] for d in day_cells), Decimal('0'))
-    calendar_grid_month_doc_count = sum((d['doc_count'] for d in day_cells))
+    calendar_grid_month_doc_label = _doc_type_label(
+        sum(d['invoice_count'] for d in day_cells), sum(d['credit_count'] for d in day_cells))
     _cms = float(calendar_grid_month_sales)
     calendar_grid_month_gp_pct = round(float(calendar_grid_month_gp) / _cms * 100, 1) if _cms else 0
 
     for week in weekly_totals:
         week['gp_pct'] = _gp_pct(week['gp'], week['sales'])
+        week['doc_label'] = _doc_type_label(week['invoice_count'], week['credit_count'])
+        week['label'] = week['start'].strftime('%d %b')
+        if week['end'] != week['start']:
+            week['label'] += f" – {week['end'].strftime('%d %b')}"
 
     if request.headers.get('X-Requested-With') == 'XMLHttpRequest' or request.GET.get('ajax') == 'calendar':
         calendar_html = render_to_string(
@@ -264,7 +289,7 @@ def home(request):
                 'calendar_grid_month_sales': calendar_grid_month_sales,
                 'calendar_grid_month_gp': calendar_grid_month_gp,
                 'calendar_grid_month_gp_pct': calendar_grid_month_gp_pct,
-                'calendar_grid_month_doc_count': calendar_grid_month_doc_count,
+                'calendar_grid_month_doc_label': calendar_grid_month_doc_label,
             },
             request=request,
         )
@@ -301,7 +326,7 @@ def home(request):
         'calendar_grid_month_sales': calendar_grid_month_sales,
         'calendar_grid_month_gp': calendar_grid_month_gp,
         'calendar_grid_month_gp_pct': calendar_grid_month_gp_pct,
-        'calendar_grid_month_doc_count': calendar_grid_month_doc_count,
+        'calendar_grid_month_doc_label': calendar_grid_month_doc_label,
     }
     return render(request, 'alabama/home.html', context)
 
@@ -348,7 +373,7 @@ def alabama_sales_home(request):
 
 
 def _sales_summary_list_impl(request, forced_doc_type=None, active_page='sales_summary',
-                              page_title='Sales Summary',
+                              page_title='Sales Summary (Combined Report)',
                               page_subtitle='Invoices and Credit Memos (Excel upload)'):
     """Shared implementation behind Sales Summary, AR Invoices, and Credit
     Memos -- the latter two are just this same AlabamaSalesLine data (there's
@@ -574,7 +599,7 @@ def _sales_summary_list_impl(request, forced_doc_type=None, active_page='sales_s
         'total_gross_profit_value': total_gp,
         'is_admin': request.user.is_superuser or request.user.is_staff or (
             request.user.username or ''
-        ).strip().lower() == 'manager',
+        ).strip().lower() == 'manager' or is_alabama_admin(request.user),
         'active_page': active_page,
         'lock_document_type': bool(forced_doc_type),
         'page_title': page_title,
@@ -641,7 +666,7 @@ def arinvoice_export(request, fmt):
 
     is_admin = request.user.is_superuser or request.user.is_staff or (
         request.user.username or ''
-    ).strip().lower() == 'manager'
+    ).strip().lower() == 'manager' or is_alabama_admin(request.user)
 
     docs = list(
         lines_qs.values('document_number', 'posting_date')
@@ -1392,10 +1417,11 @@ def purchase_summary_upload(request):
 @login_required
 def settings_page(request):
     """Alabama settings page with upload buttons and salesman name mappings."""
+    can_manage_mappings = (request.user.username or '').strip().lower() == 'manager' or is_alabama_admin(request.user)
     if request.method == 'POST':
         action = request.POST.get('action', '')
-        if action in ('add_mapping', 'delete_mapping') and (request.user.username or '').strip().lower() != 'manager':
-            messages.error(request, 'Only manager can modify salesman mappings.')
+        if action in ('add_mapping', 'delete_mapping') and not can_manage_mappings:
+            messages.error(request, 'Only manager or Alabama admin can modify salesman mappings.')
             return redirect('alabama:settings')
         if action == 'add_mapping':
             raw = (request.POST.get('raw_name') or '').strip()
@@ -1425,8 +1451,6 @@ def settings_page(request):
         return redirect('alabama:settings')
 
     mappings = list(AlabamaSalesmanMapping.objects.all().order_by('raw_name'))
-    # Only manager can see and manage mappings
-    can_manage_mappings = (request.user.username or '').strip().lower() == 'manager'
     return render(request, 'alabama/settings.html', {
         'active_page': 'settings',
         'salesman_mappings': mappings,
@@ -1558,7 +1582,7 @@ def quotation_detail(request, q_number):
     items = list(quotation.items.all().order_by('id'))
     is_admin = request.user.is_superuser or request.user.is_staff or (
         request.user.username or ''
-    ).strip().lower() == 'manager'
+    ).strip().lower() == 'manager' or is_alabama_admin(request.user)
 
     total_estimated_cost = 0.0
     if is_admin and items:
