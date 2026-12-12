@@ -184,6 +184,13 @@ class AlabamaVerifiedAndMasterUploadTests(TestCase):
                          {'excel_file': _xlsx([{'Customer Code': 'X', 'Customer Name': 'Nope'}])})
         self.assertFalse(AlabamaCustomer.objects.filter(customer_code='X').exists())
 
+    def test_customer_master_upload_allowed_for_so_user(self):
+        user = User.objects.create_user('so', 'so@x.com', 'x')
+        self.client.force_login(User.objects.get(pk=user.pk))
+        self.client.post('/alabama/customers/upload/',
+                         {'excel_file': _xlsx([{'Customer Code': 'SO1', 'Customer Name': 'Added By So'}])})
+        self.assertTrue(AlabamaCustomer.objects.get(customer_code='SO1').name_verified)
+
 
 class AlabamaQuotationNameTests(TestCase):
     """In-app ALABAMA quotations print Alabama's name for the customer code; Junaid quotations are never changed."""

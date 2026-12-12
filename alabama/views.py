@@ -1836,10 +1836,10 @@ def customer_master_upload(request):
     from .models import AlabamaCustomer
     from django.db import transaction
 
-    allowed = (request.user.username or '').strip().lower() == 'manager' or is_alabama_admin(request.user)
+    allowed = (request.user.username or '').strip().lower() in ('manager', 'so') or is_alabama_admin(request.user)
     ctx = {'active_page': 'customer_master_upload'}
     if not allowed:
-        messages.error(request, 'Only manager or Alabama admin can upload the customer list.')
+        messages.error(request, 'Only so, manager or Alabama admin can upload the customer list.')
         return redirect('alabama:settings')
     if request.method != 'POST':
         return render(request, 'alabama/customer_master_upload.html', ctx)
