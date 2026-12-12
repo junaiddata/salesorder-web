@@ -5,7 +5,8 @@ from django.contrib.auth.models import User
 from django.test import TestCase
 
 from alabama.models import AlabamaSalesLine, AlabamaSalesmanMapping, AlabamaSAPQuotation
-from so.models import Customer, Quotation, Role
+from so.models import Quotation, Role
+from alabama.models import AlabamaCustomer
 
 
 def make_user(name, role, company):
@@ -19,7 +20,7 @@ class AlabamaAdminAccessTests(TestCase):
         self.admin = make_user('alaboss', 'Admin', 'Alabama')
         self.salesman = make_user('alasales', 'Salesman', 'Alabama')
         self.junaid_admin = make_user('junboss', 'Admin', 'Junaid')
-        self.customer = Customer.objects.create(customer_code='C1', customer_name='Cust')
+        self.customer = AlabamaCustomer.objects.create(customer_code='C1', customer_name='Cust')
         AlabamaSalesLine.objects.create(document_type='Invoice', document_number='I1', posting_date=date(2026, 1, 5),
                                         customer=self.customer, quantity=1, net_sales=100, gross_profit=37,
                                         sales_employee='alasales')

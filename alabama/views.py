@@ -849,8 +849,10 @@ def sales_summary_detail(request, doc_type_slug, document_number):
 def sales_summary_upload(request):
     """Upload Excel file for Alabama Sales Summary."""
     import pandas as pd
-    from so.models import Customer, Items
+    from so.models import Items
+    from .customer_sync import get_or_create_alabama_customer
     from django.db import transaction
+    customer_cache = {}
 
     def _col_map(df):
         """Map column names to expected keys."""
@@ -985,10 +987,8 @@ def sales_summary_upload(request):
 
                 docs_to_replace.add((doc_type, doc_no))
 
-                customer, _ = Customer.objects.get_or_create(
-                    customer_code=cust_code,
-                    defaults={'customer_name': cust_name}
-                )
+                # Alabama's own customer table; the name in the Alabama file is the truth for the name
+                customer = get_or_create_alabama_customer(cust_code, cust_name, cache=customer_cache)
                 alabama_item, item = resolve_for_upload(item_code, item_desc, item_manu)
 
                 rows_to_insert.append({
@@ -1823,3 +1823,87 @@ def quotation_upload(request):
             return render(request, 'alabama/quotation_upload.html', {'error': str(e), 'active_page': 'quotation_upload'})
 
     return render(request, 'alabama/quotation_upload.html', {'active_page': 'quotation_upload'})
+
+
+@login_required
+def customer_master_upload(request):
+    """Upload Alabama's customer list (Excel): sets the correct Alabama name / details for each customer code.
+
+    Only touches alabama.AlabamaCustomer (never Junaid's so.Customer). A code that is not in the table yet is created;
+    a code that exists gets the name from the file and is marked 'name verified'. Only the manager / Alabama admins."""
+    import pandas as pd
+    from .customer_sync import clean_name, norm_name
+    from .models import AlabamaCustomer
+    from django.db import transaction
+
+    allowed = (request.user.username or '').strip().lower() == 'manager' or is_alabama_admin(request.user)
+    ctx = {'active_page': 'customer_master_upload'}
+    if not allowed:
+        messages.error(request, 'Only manager or Alabama admin can upload the customer list.')
+        return redirect('alabama:settings')
+    if request.method != 'POST':
+        return render(request, 'alabama/customer_master_upload.html', ctx)
+
+    excel_file = request.FILES.get('excel_file')
+    if not excel_file:
+        ctx['error'] = 'Please choose an Excel file.'
+        return render(request, 'alabama/customer_master_upload.html', ctx)
+    try:
+        df = pd.read_excel(excel_file, dtype=str).fillna('')
+        df.columns = [str(c).strip().replace('\ufeff', '').replace('\xa0', ' ').lower() for c in df.columns]
+        aliases = {
+            'code': ['customer code', 'customercode', 'code', 'customer no', 'customer no.', 'bp code',
+                     'customer/supplier no.', 'customer/vendor code'],
+            'name': ['customer name', 'customername', 'name', 'bp name', 'customer/supplier name', 'customer/vendor name'],
+            'phone': ['phone', 'phone number', 'mobile', 'tel', 'telephone'],
+            'address': ['address', 'bill to'],
+            'vat': ['vat', 'vat number', 'trn', 'tax id'],
+        }
+        col = {}
+        for key, names in aliases.items():
+            col[key] = next((c for c in df.columns if c in names), None)
+        if not col['code'] or not col['name']:
+            ctx['error'] = 'Missing columns. Required: Customer Code, Customer Name. Optional: Phone, Address, VAT.'
+            return render(request, 'alabama/customer_master_upload.html', ctx)
+
+        created = renamed = verified = 0
+        with transaction.atomic():
+            for _, row in df.iterrows():
+                code = str(row[col['code']]).strip()
+                name = clean_name(row[col['name']])
+                if not code or not name or len(code) > 50:
+                    continue
+                extra = {}
+                if col['phone'] and str(row[col['phone']]).strip():
+                    extra['phone_number'] = str(row[col['phone']]).strip()[:50]
+                if col['address'] and str(row[col['address']]).strip():
+                    extra['address'] = str(row[col['address']]).strip()
+                if col['vat'] and str(row[col['vat']]).strip():
+                    extra['vat_number'] = str(row[col['vat']]).strip()[:100]
+                cust, was_created = AlabamaCustomer.objects.get_or_create(
+                    customer_code=code, defaults={'customer_name': name, 'name_verified': True, **extra})
+                if was_created:
+                    created += 1
+                    continue
+                changed = []
+                if norm_name(cust.customer_name) != norm_name(name):
+                    cust.customer_name = name
+                    changed.append('customer_name')
+                    renamed += 1
+                elif not cust.name_verified:
+                    verified += 1
+                if not cust.name_verified:
+                    cust.name_verified = True
+                    changed.append('name_verified')
+                for field, value in extra.items():
+                    if getattr(cust, field) != value:
+                        setattr(cust, field, value)
+                        changed.append(field)
+                if changed:
+                    cust.save(update_fields=changed + ['updated_at'])
+        messages.success(request, f'Customer list uploaded: {created} new, {renamed} renamed, '
+                                  f'{verified} confirmed as correct. Junaid customers were not touched.')
+        return redirect('alabama:customer_master_upload')
+    except Exception as e:  # noqa: BLE001 - show the problem to the user, nothing was saved (atomic)
+        ctx['error'] = f'Could not read the file: {e}'
+        return render(request, 'alabama/customer_master_upload.html', ctx)

@@ -85,6 +85,40 @@ class CatalogItemMixin:
         return self.item or self.alabama_item
 
 
+class AlabamaCustomer(models.Model):
+    """Alabama's own customer master. Kept completely separate from so.Customer (Junaid): Alabama uploads look up /
+    create customers here by customer_code, so they never read or change a Junaid customer.
+
+    Field names mirror so.Customer (customer_code / customer_name / salesman / phone_number / address / vat_number) so
+    code and templates that read `row.customer.customer_name` work on either. `legacy_customer_id` is the id of the
+    so.Customer this row was copied from (set by migration 0015); it is only used to migrate old data and to
+    link in-app Alabama quotations/orders later, never for lookups at upload time."""
+
+    customer_code = models.CharField(max_length=50, unique=True)
+    customer_name = models.CharField(max_length=255)
+    salesman = models.ForeignKey('so.Salesman', on_delete=models.SET_NULL, null=True, blank=True, related_name='+')
+    phone_number = models.CharField(max_length=50, blank=True, null=True)
+    address = models.TextField(blank=True, null=True)
+    vat_number = models.CharField(max_length=100, blank=True, null=True)
+    legacy_customer_id = models.IntegerField(null=True, blank=True, db_index=True,
+                                             help_text='id of the so.Customer this was copied from (migration only).')
+    name_verified = models.BooleanField(
+        default=False, db_index=True,
+        help_text='True once the name came from an Alabama source (upload / SAP data / manual fix). False = still the '
+                  'name copied from Junaid.')
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        ordering = ['customer_name']
+        indexes = [models.Index(fields=['customer_name'])]
+        verbose_name = 'Alabama customer'
+        verbose_name_plural = 'Alabama customers'
+
+    def __str__(self):
+        return self.customer_name
+
+
 class AlabamaSalesLine(CatalogItemMixin, models.Model):
     DOC_TYPE_CHOICES = [
         ('Invoice', 'Invoice'),
@@ -95,11 +129,15 @@ class AlabamaSalesLine(CatalogItemMixin, models.Model):
     document_number = models.CharField(max_length=100, db_index=True)
     posting_date = models.DateField(db_index=True)
 
-    # Customer Code → so.Customer (required FK)
+    # Customer Code -> AlabamaCustomer (Alabama's own customer table)
     customer = models.ForeignKey(
-        'so.Customer',
+        'alabama.AlabamaCustomer',
         on_delete=models.CASCADE,
-        related_name='alabama_sales_lines',
+        related_name='sales_lines',
+    )
+    # The Junaid customer this line used to point at (kept untouched as the rollback record; never read by the app).
+    legacy_customer = models.ForeignKey(
+        'so.Customer', on_delete=models.SET_NULL, null=True, blank=True, related_name='+', db_index=False,
     )
 
     # Denormalized for display (from Excel)
@@ -176,9 +214,13 @@ class AlabamaDeliveryOrder(models.Model):
     do_number = models.CharField(max_length=100, unique=True, db_index=True, help_text='DO number')
     date = models.DateField(db_index=True)
     customer = models.ForeignKey(
-        'so.Customer',
+        'alabama.AlabamaCustomer',
         on_delete=models.CASCADE,
-        related_name='alabama_delivery_orders',
+        related_name='delivery_orders',
+    )
+    # The Junaid customer this DO used to point at (rollback record only; never read by the app).
+    legacy_customer = models.ForeignKey(
+        'so.Customer', on_delete=models.SET_NULL, null=True, blank=True, related_name='+', db_index=False,
     )
     sales_person = models.CharField(max_length=255, blank=True, null=True)  # Normalized via Settings mappings
     city = models.CharField(max_length=255, blank=True, null=True)

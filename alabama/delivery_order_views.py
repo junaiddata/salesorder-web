@@ -91,8 +91,10 @@ def _to_str(x):
 @login_required
 def delivery_order_upload(request):
     """Upload Excel file for Alabama Delivery Orders. Uses salesman mappings for Sales Person."""
-    from so.models import Customer, Items
+    from so.models import Items
+    from .customer_sync import get_or_create_alabama_customer
     from django.db import transaction
+    customer_cache = {}
 
     if request.method == 'POST':
         excel_file = request.FILES.get('excel_file')
@@ -151,10 +153,7 @@ def delivery_order_upload(request):
                 amount_val = _to_decimal(get_val(row, 'amount'))
 
                 if do_data[do_no]['header'] is None:
-                    customer, _ = Customer.objects.get_or_create(
-                        customer_code=cust_code,
-                        defaults={'customer_name': cust_name}
-                    )
+                    customer = get_or_create_alabama_customer(cust_code, cust_name, cache=customer_cache)
                     do_data[do_no]['header'] = {
                         'do_number': do_no,
                         'date': dt,

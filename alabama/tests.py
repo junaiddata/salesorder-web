@@ -12,7 +12,8 @@ from django.contrib.auth import get_user_model
 from django.core.management import call_command
 from django.test import TestCase, override_settings
 
-from so.models import Customer, Items
+from so.models import Items
+from alabama.models import AlabamaCustomer
 
 from . import item_sync
 from .models import (AlabamaDeliveryOrder, AlabamaDeliveryOrderItem, AlabamaFeedBrand, AlabamaItem,
@@ -178,7 +179,7 @@ class HistoryLinkTests(TestCase):
 
     def setUp(self):
         AlabamaFeedBrand.objects.all().delete()
-        self.cust = Customer.objects.create(customer_code='C1', customer_name='Cust')
+        self.cust = AlabamaCustomer.objects.create(customer_code='C1', customer_name='Cust')
         self.j1 = Items.objects.create(item_code='A1', item_description='Junaid desc', item_firm='COSMO - PPR FITTINGS', item_cost=3)
         self.j2 = Items.objects.create(item_code='A2', item_description='Junaid two', item_firm='JOMIX ANURI', item_cost=4)
         self.s1 = AlabamaSalesLine.objects.create(document_type='Invoice', document_number='D1', posting_date=date(2026, 1, 5),

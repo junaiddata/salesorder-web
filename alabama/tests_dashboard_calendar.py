@@ -5,13 +5,13 @@ from django.contrib.auth.models import User
 from django.test import TestCase
 
 from alabama.models import AlabamaSalesLine, AlabamaSAPQuotation
-from so.models import Customer
+from alabama.models import AlabamaCustomer
 
 
 class DashboardCalendarTests(TestCase):
     def setUp(self):
         self.client.force_login(User.objects.create_superuser('root', 'r@x.com', 'x'))
-        self.customer = Customer.objects.create(customer_code='C1', customer_name='Cust')
+        self.customer = AlabamaCustomer.objects.create(customer_code='C1', customer_name='Cust')
 
     def line(self, doc_type, number, day, sales=10):
         AlabamaSalesLine.objects.create(document_type=doc_type, document_number=number, posting_date=day,

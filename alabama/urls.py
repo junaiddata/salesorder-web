@@ -65,6 +65,7 @@ urlpatterns = [
         name='salesorder_send_remarks_telegram',
     ),
     path('sales-orders/<str:so_number>/', salesorder_views.salesorder_detail, name='salesorder_detail'),
+    path('customers/upload/', views.customer_master_upload, name='customer_master_upload'),
     path('delivery-orders/', delivery_order_views.delivery_order_list, name='delivery_order_list'),
     path('delivery-orders/upload/', delivery_order_views.delivery_order_upload, name='delivery_order_upload'),
     path('delivery-orders/<str:do_number>/', delivery_order_views.delivery_order_detail, name='delivery_order_detail'),

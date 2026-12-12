@@ -31,7 +31,7 @@ def customer_analysis(request):
     Alabama Customer Analysis - dynamic years (current and previous).
     Data from AlabamaSalesLine.
     """
-    from so.models import Customer
+    from .models import AlabamaCustomer as Customer  # Alabama's own customer table (not so.Customer)
     from .item_sync import item_model, item_fk
     Items = item_model()
 
@@ -330,7 +330,7 @@ def export_customer_analysis_pdf(request):
     from reportlab.lib.units import inch
     from reportlab.lib.enums import TA_CENTER, TA_LEFT
     from django.http import HttpResponse
-    from so.models import Customer
+    from .models import AlabamaCustomer as Customer  # Alabama's own customer table (not so.Customer)
     from .item_sync import item_model, item_fk
     Items = item_model()
 

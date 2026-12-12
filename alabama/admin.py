@@ -4,7 +4,7 @@ from django.db.models import Count
 from django.utils.html import format_html, format_html_join
 
 from .item_sync import norm_brand, refresh_quotable_flags
-from .models import AlabamaFeedBrand, AlabamaItem, AlabamaItemMedia, AlabamaMediaLink
+from .models import AlabamaCustomer, AlabamaFeedBrand, AlabamaItem, AlabamaItemMedia, AlabamaMediaLink
 
 
 def alabama_brand_counts():
@@ -125,3 +125,17 @@ class AlabamaItemMediaAdmin(admin.ModelAdmin):
     @admin.display(boolean=True)
     def has_datasheet(self, obj):
         return bool(obj.datasheet)
+
+
+@admin.register(AlabamaCustomer)
+class AlabamaCustomerAdmin(admin.ModelAdmin):
+    list_display = ('customer_code', 'customer_name', 'name_verified', 'salesman', 'legacy_customer_id')
+    list_filter = ('name_verified',)
+    search_fields = ('customer_code', 'customer_name')
+    raw_id_fields = ('salesman',)
+
+    def save_model(self, request, obj, form, change):
+        # a name typed in by an admin is an Alabama source
+        if 'customer_name' in form.changed_data:
+            obj.name_verified = True
+        super().save_model(request, obj, form, change)

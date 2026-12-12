@@ -244,6 +244,15 @@ def create_quotation(request):
             salesman = get_object_or_404(Salesman, id=salesman_id)
             customer = get_object_or_404(Customer, id=customer_id)
 
+            # Alabama only: print the name Alabama uses for this customer code when the shared customer row still
+            # carries Junaid's name (stored as the quotation's display name, like a walk-in name). Junaid is untouched.
+            if division == 'ALABAMA' and not customer_display_name and not is_walkin_customer(customer):
+                try:
+                    from alabama.customer_sync import alabama_print_name
+                    customer_display_name = alabama_print_name(customer) or customer_display_name
+                except Exception:   # never block creating a quotation over a name lookup
+                    pass
+
             # -------------------------
             # 2. Items validation
             # -------------------------
