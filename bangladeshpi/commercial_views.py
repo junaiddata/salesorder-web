@@ -99,6 +99,7 @@ def ci_edit(request, pk):
         ci.pl_no = (p.get('pl_no') or '').strip()
         ci.issuing_bank_bin = (p.get('issuing_bank_bin') or '').strip()
         ci.issuing_bank_tin = (p.get('issuing_bank_tin') or '').strip()
+        ci.applicant_bin = (p.get('applicant_bin') or '').strip()[:40]
         ci.irc_number = (p.get('irc_number') or '').strip()[:40]
         ci.our_delivery = (p.get('our_delivery') or '').strip()
         ci.ref_our_ord_no = (p.get('ref_our_ord_no') or '').strip()

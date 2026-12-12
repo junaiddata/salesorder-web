@@ -45,7 +45,7 @@ GOODS_NAME = 'ARISTON BRAND ELECTRIC STORAGE WATER HEATERS'
 HEADING_TEXT = f'85161080 : {GOODS_NAME}'   # row above the items; not the HS code printed elsewhere
 DEFAULT_HS_CODE = '8516.10.90'
 IRC_NUMBER = '260318110056219'
-APPLICANT_BIN = '000514371-0503'
+APPLICANT_BIN = '000514371-0510'
 APPLICANT_TIN = '792633731293'
 ISSUING_BANK_BIN = '000483386-0202'
 SHIPPING_MARK = 'IJPL'
@@ -213,7 +213,7 @@ def _legal(ci):
         _p('WE CERTIFY THAT THE QUALITY, QUANTITY, UNIT PRICE AND ALL OTHER TERMS, CONDITIONS AND SPECIFICATIONS OF '
            f'THE GOODS AS PER BENEFICIARY\'S PROFORMA INVOICE NO <b>{ref}</b> DATE <b>{d}</b>.', S_NOTE),
         _p('IMPORT UNDER CFR', S_NOTE),
-        _p(f'APPLICANTS\' BIN: <b>{APPLICANT_BIN}</b> &nbsp;&amp;&nbsp; TIN NO: <b>{APPLICANT_TIN}</b> &nbsp;AND&nbsp; '
+        _p(f'APPLICANTS\' BIN: <b>{_t(ci.applicant_bin) or APPLICANT_BIN}</b> &nbsp;&amp;&nbsp; TIN NO: <b>{APPLICANT_TIN}</b> &nbsp;AND&nbsp; '
            f'ISSUING BANK\'S BIN NO.: <b>{_t(ci.issuing_bank_bin) or ISSUING_BANK_BIN}</b>'
            + (f' &nbsp;&amp;&nbsp; TIN NO.: <b>{_t(ci.issuing_bank_tin)}</b>' if ci.issuing_bank_tin else ''), S_NOTE),
         _p(f'SHIPPING MARK: <b>{SHIPPING_MARK}</b> &nbsp;&nbsp;&nbsp;&nbsp; <b>FREIGHT PREPAID</b>', S_NOTE),

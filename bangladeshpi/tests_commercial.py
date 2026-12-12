@@ -112,6 +112,8 @@ class CommercialInvoiceTests(TestCase):
         self.assertIn('85161080 : ARISTON BRAND ELECTRIC STORAGE WATER HEATERS', text)
         self.assertNotIn('TIN NO.:', text)             # issuing bank TIN left blank
         self.assertIn('260318110056219', text)          # default IRC number
+        self.assertIn('000514371-0510', text)           # applicant BIN default
+        self.assertNotIn('000514371-0503', text)
         self.assertNotIn('Page 1/1', text)
         # order: CFR total, freight, FOB
         i1, i2, i3 = (text.index(k) for k in ('CFR CHATTOGRAM, BANGLADESH', 'FREIGHT CHARGES', 'FOB CHARGES'))
