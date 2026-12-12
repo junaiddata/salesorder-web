@@ -98,7 +98,7 @@
   <table hidden>
     <tbody id="details">
       {% for d in details %}
-      <tr data-kind="{{ d.kind }}" data-supplier="{{ d.supplier }}" data-brand="{{ d.brand }}"
+      <tr data-kind="{{ d.kind }}" data-code="{{ d.supplier_code }}" data-supplier="{{ d.supplier }}" data-brand="{{ d.brand }}"
           data-total="{{ d.total|stringformat:'s' }}"
           data-months="{% for v in d.months %}{{ v|stringformat:'s' }}{% if not forloop.last %},{% endif %}{% endfor %}"></tr>
       {% endfor %}
@@ -124,10 +124,22 @@
       function show(kind, month) {
         var rows = details.map(function (tr) {
           var d = tr.dataset;
-          return { kind: d.kind, supplier: d.supplier, brand: d.brand,
+          return { kind: d.kind, code: d.code, supplier: d.supplier, brand: d.brand,
                    value: Number(month === 'total' ? d.total : d.months.split(',')[Number(month)]) };
-        }).filter(function (r) { return r.value && (kind === 'all' || r.kind === kind); })
-          .sort(function (a, b) { return b.value - a.value; });
+        }).filter(function (r) { return r.value && (kind === 'all' || r.kind === kind); });
+        // one row per supplier (and type): add up all of its brands
+        var merged = {}, order = [];
+        rows.forEach(function (r) {
+          var key = r.kind + '|' + (r.code || r.supplier);
+          var m = merged[key];
+          if (!m) { m = merged[key] = { kind: r.kind, supplier: r.supplier, brands: [], value: 0 }; order.push(m); }
+          m.value += r.value;
+          if (m.brands.indexOf(r.brand) < 0) m.brands.push(r.brand);
+        });
+        rows = order.map(function (m) {
+          return { kind: m.kind, supplier: m.supplier, value: m.value,
+                   brand: m.brands.length === 1 ? m.brands[0] : m.brands.length + ' brands' };
+        }).sort(function (a, b) { return b.value - a.value; });
         var body = document.getElementById('modal-rows');
         body.textContent = '';
         rows.forEach(function (r) {
