@@ -64,6 +64,7 @@
       <button class="btn btn-primary" type="submit">Apply</button>
       <a class="btn" href="{% url 'purchase_import_local' %}">Clear</a>
       <a class="btn" href="?{{ querystring }}{% if querystring %}&{% endif %}export=xlsx">Excel</a>
+      <a class="btn" href="?{{ querystring }}{% if querystring %}&{% endif %}export=pdf">PDF</a>
       <a class="btn" href="{% url 'purchase_import_settings' %}">Import Settings</a>
     </form>
   </div>

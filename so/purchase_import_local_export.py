@@ -66,3 +66,77 @@ def xlsx_response(report, year, filter_lines):
     stamp = timezone.localtime().strftime('%Y%m%d_%H%M')
     resp['Content-Disposition'] = f'attachment; filename="Import_Local_Purchases_{year}_{stamp}.xlsx"'
     return resp
+
+
+def pdf_response(report, year, filter_lines):
+    from xml.sax.saxutils import escape
+
+    from reportlab.lib import colors
+    from reportlab.lib.pagesizes import A3, landscape
+    from reportlab.lib.styles import ParagraphStyle, getSampleStyleSheet
+    from reportlab.lib.units import mm
+    from reportlab.platypus import Paragraph, SimpleDocTemplate, Spacer, Table, TableStyle
+
+    base = getSampleStyleSheet()['Normal']
+    cell = ParagraphStyle('il', parent=base, fontSize=7, leading=8.6)
+    title = ParagraphStyle('ilt', parent=base, fontName='Helvetica-Bold', fontSize=14, leading=18)
+    head = ParagraphStyle('ilh', parent=base, fontName='Helvetica-Bold', fontSize=11, leading=14)
+    page = landscape(A3)
+    usable = page[0] - 16 * mm
+
+    def num(v):
+        return f'{v:,.2f}'
+
+    def table(titles, labels_of, rows, label_widths, bold_key=None):
+        data = [titles]
+        for row in rows:
+            data.append([Paragraph(escape(str(v)), cell) for v in labels_of(row)]
+                        + [num(v) for v in row['months']] + [num(row['total'])])
+        month_w = (usable - sum(label_widths)) / 13
+        t = Table(data, colWidths=list(label_widths) + [month_w] * 13, repeatRows=1)
+        style = [
+            ('BACKGROUND', (0, 0), (-1, 0), colors.HexColor('#2C5530')),
+            ('TEXTCOLOR', (0, 0), (-1, 0), colors.white),
+            ('FONTNAME', (0, 0), (-1, 0), 'Helvetica-Bold'),
+            ('FONTSIZE', (0, 0), (-1, -1), 7),
+            ('ALIGN', (len(label_widths), 0), (-1, -1), 'RIGHT'),
+            ('VALIGN', (0, 0), (-1, -1), 'MIDDLE'),
+            ('GRID', (0, 0), (-1, -1), 0.4, colors.HexColor('#CBD5E1')),
+            ('ROWBACKGROUNDS', (0, 1), (-1, -1), [colors.white, colors.HexColor('#F8FAFC')]),
+        ]
+        for i, row in enumerate(rows, 1):
+            if bold_key and row['key'] == bold_key:
+                style.append(('FONTNAME', (0, i), (-1, i), 'Helvetica-Bold'))
+        t.setStyle(TableStyle(style))
+        return t
+
+    summary = table(['Type'] + MONTHS + ['Total'], lambda r: [r['label']],
+                    report['summary'], [40 * mm], bold_key='all')
+    details = table(['Type', 'Supplier Code', 'Supplier', 'Brand'] + MONTHS + ['Total'],
+                    lambda r: ['Import' if r['kind'] == 'import' else 'Local',
+                               r['supplier_code'], r['supplier'], r['brand']],
+                    report['details'], [16 * mm, 24 * mm, 70 * mm, 45 * mm])
+
+    def footer(canvas, doc):
+        canvas.saveState()
+        canvas.setFont('Helvetica', 8)
+        canvas.setFillColor(colors.HexColor('#64748B'))
+        canvas.drawRightString(page[0] - 8 * mm, 5 * mm, f'Page {doc.page}')
+        canvas.restoreState()
+
+    sub = '   |   '.join(f'{k}: {v}' for k, v in filter_lines) + \
+        '   |   ' + timezone.localtime().strftime('%d %b %Y %H:%M')
+    buf = BytesIO()
+    doc = SimpleDocTemplate(buf, pagesize=page, leftMargin=8 * mm, rightMargin=8 * mm,
+                            topMargin=8 * mm, bottomMargin=11 * mm, title='Import / Local Purchases')
+    doc.build([Paragraph(f'Import / Local Purchases {year}', title),
+               Paragraph(escape(sub), cell),
+               Paragraph('Value without VAT. Cancelled orders are not counted.', cell),
+               Spacer(1, 3 * mm), Paragraph('Summary', head), Spacer(1, 2 * mm), summary,
+               Spacer(1, 6 * mm), Paragraph('By Supplier and Brand', head), Spacer(1, 2 * mm), details],
+              onFirstPage=footer, onLaterPages=footer)
+    resp = HttpResponse(buf.getvalue(), content_type='application/pdf')
+    stamp = timezone.localtime().strftime('%Y%m%d_%H%M')
+    resp['Content-Disposition'] = f'attachment; filename="Import_Local_Purchases_{year}_{stamp}.pdf"'
+    resp['Cache-Control'] = 'private, no-store'
+    return resp

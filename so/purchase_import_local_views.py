@@ -24,7 +24,7 @@ from .models import (
     DetailedPurchaseCancelledPO, DetailedPurchaseOrder, DetailedPurchaseOrderItem,
     ImportBrandSupplier, Items,
 )
-from .purchase_import_local_export import xlsx_response
+from .purchase_import_local_export import pdf_response, xlsx_response
 from .sap_purchaseorder_views import _user_can_see_price
 
 ZERO = Decimal('0')
@@ -109,13 +109,15 @@ def import_local_report(request):
         lines = lines.filter(purchaseorder__salesman_name=purchaser)
     report = build_report(lines)
 
-    if request.GET.get('export') == 'xlsx':
+    if request.GET.get('export') in ('xlsx', 'pdf'):
         filter_lines = [
             ('Year', selected_year),
             ('Status', {'O': 'Open', 'C': 'Closed'}.get(status, 'All')),
             ('Warehouse', warehouse or 'All'),
             ('Purchaser', purchaser or 'All'),
         ]
+        if request.GET.get('export') == 'pdf':
+            return pdf_response(report, selected_year, filter_lines)
         return xlsx_response(report, selected_year, filter_lines)
 
     params = request.GET.copy()
