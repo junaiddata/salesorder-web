@@ -59,3 +59,31 @@ def alabama_print_name(junaid_customer):
     if ac and ac.customer_name and norm_name(ac.customer_name) != norm_name(getattr(junaid_customer, 'customer_name', '')):
         return ac.customer_name
     return None
+
+
+def link_alabama_customer(junaid_customer, current=None):
+    """The AlabamaCustomer an ALABAMA quotation / sales order should point to for this shared customer (by code).
+
+    * Keeps `current` when it is already the same code.
+    * Finds the Alabama customer by code, or creates it (with the shared name, not verified) so the document never ends
+      up unlinked. Walk-in / CASH customers are not linked (their printed name is typed on the document).
+    Never touches so.Customer."""
+    from .models import AlabamaCustomer
+    try:
+        from so.quotation_customer_details import is_walkin_customer
+    except Exception:                                    # pragma: no cover - defensive
+        is_walkin_customer = lambda c: False
+
+    code = (getattr(junaid_customer, 'customer_code', '') or '').strip()[:CODE_MAX]
+    if not code or is_walkin_customer(junaid_customer):
+        return None
+    if current is not None and (current.customer_code or '').strip().upper() == code.upper():
+        return current
+    existing = AlabamaCustomer.objects.filter(customer_code=code).first()
+    if existing:
+        return existing
+    ac, _ = AlabamaCustomer.objects.get_or_create(
+        customer_code=code,
+        defaults={'customer_name': clean_name(getattr(junaid_customer, 'customer_name', '')) or code,
+                  'salesman': getattr(junaid_customer, 'salesman', None), 'name_verified': False})
+    return ac

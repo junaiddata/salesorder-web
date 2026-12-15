@@ -108,7 +108,7 @@ def alabama_inapp_quotations_filtered_qs(request):
     from so.models import Quotation
     from so.views import SALES_USER_MAP
 
-    quotations = Quotation.objects.filter(division='ALABAMA').select_related('customer', 'salesman')
+    quotations = Quotation.objects.filter(division='ALABAMA').select_related('customer', 'alabama_customer', 'salesman')
 
     start_date = (request.GET.get('start_date') or '').strip()
     end_date = (request.GET.get('end_date') or '').strip()
@@ -373,7 +373,7 @@ def combined_quotations_list(request):
         app_qs = alabama_inapp_quotations_filtered_qs(request).order_by('-quotation_date', '-id')
         for a in app_qs.iterator(chunk_size=500):
             cust = a.customer
-            name = a.customer_display_name or (cust.customer_name if cust else '')
+            name = a.customer_print_name if cust else (a.customer_display_name or '')
             rows.append({
                 'display_date': a.quotation_date,
                 'source': 'APP',
@@ -495,7 +495,7 @@ def _combined_export_summary_rows(request):
         for a in app_qs.iterator(chunk_size=500):
             cust = a.customer
             d = a.quotation_date
-            name = a.customer_display_name or (cust.customer_name if cust else '')
+            name = a.customer_print_name if cust else (a.customer_display_name or '')
             rows.append({
                 'Source': 'App',
                 'Quotation Number': a.quotation_number or '',
@@ -576,14 +576,14 @@ def _combined_export_item_rows(request):
         app_base = alabama_inapp_quotations_filtered_qs(request)
         app_items = (
             QuotationItem.objects.filter(quotation__in=app_base)
-            .select_related('quotation', 'quotation__customer', 'quotation__salesman', 'item', 'alabama_item')
+            .select_related('quotation', 'quotation__customer', 'quotation__alabama_customer', 'quotation__salesman', 'item', 'alabama_item')
             .order_by('quotation_id', 'id')
         )
         for li in app_items.iterator(chunk_size=1000):
             qo = li.quotation
             cust = qo.customer
             d = qo.quotation_date
-            name = qo.customer_display_name or (cust.customer_name if cust else '')
+            name = qo.customer_print_name if cust else (qo.customer_display_name or '')
             line_item = li.catalog_item
             item_no = line_item.item_code if line_item else ''
             item_name = line_item.item_description if line_item else ''

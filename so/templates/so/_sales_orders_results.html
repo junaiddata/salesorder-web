@@ -33,7 +33,7 @@
         </div>
 
         <div class="mb-3">
-          <p class="customer-name mb-1">{{ order.customer.customer_name }}</p>
+          <p class="customer-name mb-1">{{ order.customer_print_name }}</p>
           {% if order.salesman %}
             <p class="salesman-name mb-0">({{ order.salesman.salesman_name }})</p>
           {% endif %}

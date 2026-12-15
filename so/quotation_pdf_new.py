@@ -228,7 +228,7 @@ def _header_block(q, cfg):
     gap = 14   # a box's left + right padding
 
     cust = q.customer
-    display_name = q.customer_display_name or cust.customer_name
+    display_name = q.customer_print_name
     d = customer_details(cust, q)
     address = '<br/>'.join(escape(ln.strip()) for ln in d['address'].splitlines() if ln.strip())
     to_rows = [

@@ -17,6 +17,15 @@
     // Item search / brand item lists then ask the server for Alabama items (ids look like 'a:123'); empty = Junaid items
     // exactly as before. Stock / price lookups need nothing extra: they read the id's prefix.
     window.QUOTE_CATALOG = '{{ catalog_division|default:"" }}';
+    // Alabama documents show Alabama's own customer names in the customer dropdown (same customers, same ids).
+    window.QUOTE_CUSTOMERS = '{{ customer_division|default:"" }}';
+    if (window.QUOTE_CUSTOMERS === 'ALABAMA') {
+        $.ajaxPrefilter(function (options) {
+            if (/\/get_customers_by_salesman\//.test(options.url || '')) {
+                options.data = (typeof options.data === 'string' && options.data ? options.data + '&' : '') + 'division=ALABAMA';
+            }
+        });
+    }
     if (window.QUOTE_CATALOG === 'ALABAMA') {
         $.ajaxPrefilter(function (options) {
             if (/\/(api\/items-search|get_items_by_firm)\//.test(options.url || '')) {

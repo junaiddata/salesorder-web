@@ -490,7 +490,7 @@ def draft_submittal_from_quotation(quotation, item_ids=None):
         stated_brand = top_brand_name or 'no brand on the selected items'
         return None, f"the quoted brand ('{stated_brand}') is not yet set up in the submittal materials library"
 
-    customer_name = quotation.customer_display_name or quotation.customer.customer_name
+    customer_name = quotation.customer_print_name
     company = 'alabama' if quotation.division == 'ALABAMA' else 'junaid'
     submittal = _create_draft_submittal(
         company=company,

@@ -972,7 +972,7 @@ def upload_enquiry_status(request, pk):
         payload['quotations'] = [
             {
                 'number': q.quotation_number,
-                'customer': q.customer_display_name or q.customer.customer_name,
+                'customer': q.customer_print_name,
                 'view_url': reverse('view_quotation_details', args=[q.id]),
                 'edit_url': reverse('edit_quotation', args=[q.id]),
             }

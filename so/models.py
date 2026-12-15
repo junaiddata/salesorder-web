@@ -186,6 +186,19 @@ class UnmappedSalesmanName(models.Model):
         return f"{self.sap_name} ({self.customer_count} customers)"
 
 
+def _link_alabama_customer(doc, save_kwargs):
+    """Keep `alabama_customer` in step with `customer` for ALABAMA quotations / sales orders (matched by customer code).
+
+    Junaid documents are never touched, and a failure here must never stop a document from saving."""
+    if doc.division != 'ALABAMA' or not doc.customer_id or save_kwargs.get('update_fields') is not None:
+        return
+    try:
+        from alabama.customer_sync import link_alabama_customer
+        doc.alabama_customer = link_alabama_customer(doc.customer, doc.alabama_customer if doc.alabama_customer_id else None)
+    except Exception:
+        pass
+
+
 class SalesOrder(models.Model):
     STATUS = (
         ('Pending', 'Pending'),
@@ -202,6 +215,9 @@ class SalesOrder(models.Model):
     division = models.CharField(max_length=20, choices=DIVISIONS, default='JUNAID')
     order_number = models.CharField(max_length=20, unique=True, blank=True)
     customer = models.ForeignKey(Customer, on_delete=models.CASCADE)
+    # ALABAMA documents only: the customer in Alabama's own table (matched by customer code). Junaid rows leave it empty.
+    alabama_customer = models.ForeignKey('alabama.AlabamaCustomer', on_delete=models.SET_NULL, null=True, blank=True,
+                                         related_name='+')
     salesman = models.ForeignKey(Salesman, on_delete=models.SET_NULL, null=True, blank=True)
     # contact_number = models.CharField(max_length=100, blank=True, null=True)
     # delivery_address = models.TextField(blank=True, null=True)
@@ -242,7 +258,22 @@ class SalesOrder(models.Model):
     def __str__(self):
         return f"Order {self.id} - {self.customer.customer_name} " 
 
+    @property
+    def customer_base_name(self):
+        """The customer's own name: Alabama's name for ALABAMA documents linked to Alabama's table, else the shared one."""
+        if self.division == 'ALABAMA' and self.alabama_customer_id:
+            ac = self.alabama_customer
+            if ac and ac.customer_name:
+                return ac.customer_name
+        return self.customer.customer_name
+
+    @property
+    def customer_print_name(self):
+        """Name to show/print for the customer: Alabama's own name for ALABAMA orders, otherwise the shared customer's."""
+        return self.customer_base_name
+
     def save(self, *args, **kwargs):
+        _link_alabama_customer(self, kwargs)
         # Generate order number if not exists
         if not self.order_number:
             if self.division == 'ALABAMA':
@@ -417,6 +448,9 @@ class Quotation(models.Model):
 
     quotation_number = models.CharField(max_length=20, unique=True, blank=True)
     customer = models.ForeignKey(Customer, on_delete=models.CASCADE)
+    # ALABAMA documents only: the customer in Alabama's own table (matched by customer code). Junaid rows leave it empty.
+    alabama_customer = models.ForeignKey('alabama.AlabamaCustomer', on_delete=models.SET_NULL, null=True, blank=True,
+                                         related_name='+')
     salesman = models.ForeignKey(Salesman, on_delete=models.SET_NULL, null=True, blank=True)
 
     LICENSE_CHOICES = (
@@ -486,7 +520,23 @@ class Quotation(models.Model):
         display_name = self.customer_display_name or self.customer.customer_name
         return f"Quotation {self.quotation_number} - {display_name}"
 
+    @property
+    def customer_base_name(self):
+        """The customer's own name: Alabama's name for ALABAMA documents linked to Alabama's table, else the shared one."""
+        if self.division == 'ALABAMA' and self.alabama_customer_id:
+            ac = self.alabama_customer
+            if ac and ac.customer_name:
+                return ac.customer_name
+        return self.customer.customer_name
+
+    @property
+    def customer_print_name(self):
+        """Name to print for the customer: a typed display name first, then Alabama's own name for ALABAMA quotations,
+        otherwise the shared customer's name."""
+        return self.customer_display_name or self.customer_base_name
+
     def save(self, *args, **kwargs):
+        _link_alabama_customer(self, kwargs)
         # Generate quotation number if not exists
         if not self.quotation_number:
             # Logic for different prefixes based on division

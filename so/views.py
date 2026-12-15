@@ -328,7 +328,7 @@ def create_sales_order(request):
             # Send notification
             msg = (
                 f"🆕 New Sales Order Created\n"
-                f"Customer: {sales_order.customer.customer_name}\n"
+                f"Customer: {sales_order.customer_print_name}\n"
                 f"Location: {sales_order.location}\n"
                 f"Remarks: {sales_order.salesman_remarks}\n"
                 f"Amount: {sales_order.total_amount}\n\n"
@@ -386,6 +386,7 @@ def create_sales_order(request):
         'firms': firms,
         'customers': customers,
         'catalog_division': catalog_division,
+        'customer_division': 'ALABAMA' if default_division == 'ALABAMA' else '',
         'show_company_select': show_company_select,
         'default_division': default_division,
         'own_catalog_enabled': own,
@@ -573,6 +574,7 @@ def edit_sales_order(request, order_id):
         'salesmen': salesmen,
         'firms': firms,
         'catalog_division': catalog_division,
+        'customer_division': 'ALABAMA' if sales_order.division == 'ALABAMA' else '',
         'order_items': sales_order.items.all()
     })
 
@@ -719,9 +721,26 @@ def get_customers_by_salesman(request):
             default=Value(1),
             output_field=IntegerField()
         )
-    ).order_by('priority_order', 'customer_name').values('id', 'customer_name')
+    ).order_by('priority_order', 'customer_name').values('id', 'customer_name', 'customer_code')
 
-    return JsonResponse({'customers': list(customers)})
+    customers = list(customers)
+    # Alabama documents: same customers (same ids), shown with the name Alabama uses for the customer code.
+    if (request.GET.get('division') or '').strip().upper() == 'ALABAMA':
+        try:
+            from alabama.models import AlabamaCustomer
+            from alabama.customer_sync import PLACEHOLDER_NAMES
+            names = {(c or '').strip().upper(): n.strip() for c, n in AlabamaCustomer.objects.filter(
+                customer_code__in=[c['customer_code'] for c in customers if c['customer_code']]
+            ).values_list('customer_code', 'customer_name') if n and n.strip() not in PLACEHOLDER_NAMES}
+            for c in customers:
+                c['customer_name'] = names.get((c['customer_code'] or '').strip().upper(), c['customer_name'])
+            customers.sort(key=lambda c: (c['customer_name'] != priority_customer_name, (c['customer_name'] or '').lower()))
+        except Exception:      # never break the dropdown over a name lookup
+            pass
+    for c in customers:
+        c.pop('customer_code', None)
+
+    return JsonResponse({'customers': customers})
 
 # def get_items_by_firm(request):
 #     firm = request.GET.get('firm')
@@ -841,7 +860,7 @@ def format_whatsapp_order(sales_order, order_items, request):
     
     # Customer
     sections.append("👤 *Customer Details*")
-    sections.append(f"Name: {sales_order.customer.customer_name}")
+    sections.append(f"Name: {sales_order.customer_print_name}")
     if hasattr(sales_order.customer, 'phone'):
         sections.append(f"Phone: {sales_order.customer.phone}")
     sections.append("")
@@ -1217,7 +1236,7 @@ def view_sales_order_details(request, order_id):
 
             msg = (
             f"🆕 Sales Order Approved\n"
-            f"Customer: {sales_order.customer.customer_name}\n"
+            f"Customer: {sales_order.customer_print_name}\n"
             f"Salesman: {sales_order.salesman.salesman_name if sales_order.salesman else 'N/A'}"
             f"Location: {sales_order.location}\n"
             f"Amount: {sales_order.total_amount}\n\n"
@@ -1405,7 +1424,7 @@ def export_sales_order_to_excel(request, order_id):
         ("Order Number:", f"{sales_order.order_number}"),
         ("Order Date:", sales_order.order_date.strftime("%d-%m-%Y")),
         ("Customer Code:", sales_order.customer.customer_code),
-        ("Customer:", sales_order.customer.customer_name),
+        ("Customer:", sales_order.customer_print_name),
         ("Salesman:", sales_order.salesman.salesman_name if sales_order.salesman else "N/A"),
     ]
     
@@ -3398,7 +3417,7 @@ def _generate_order_pdf(buffer, sales_order, theme_key):
     elements.append(Spacer(1, SP_INNER))
 
     customer_info_rows = [
-        ('Customer Name', sales_order.customer.customer_name),
+        ('Customer Name', sales_order.customer_print_name),
         ('Customer Code', sales_order.customer.customer_code),
     ]
     if sales_order.salesman:

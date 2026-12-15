@@ -471,6 +471,7 @@ def create_quotation(request):
             'show_company_select': show_company_select,
             'default_division': default_division,
             'catalog_division': catalog_division,
+            'customer_division': 'ALABAMA' if default_division == 'ALABAMA' else '',
             'own_catalog_enabled': own_catalog_enabled(),
         })
 
@@ -570,7 +571,7 @@ def inapp_quotations_filtered_qs(request):
     division = request.GET.get('division', 'All')
     q = (request.GET.get('q') or '').strip()
 
-    quotations = Quotation.objects.all().select_related('customer', 'salesman', 'quotation_draft', 'additional_quotation_draft')
+    quotations = Quotation.objects.all().select_related('customer', 'alabama_customer', 'salesman', 'quotation_draft', 'additional_quotation_draft')
 
     if status and status != 'All':
         quotations = quotations.filter(status=status)
@@ -1137,7 +1138,7 @@ def export_inapp_quotations_consolidated_excel(request):
     rows = []
     for quot in qs.iterator(chunk_size=500):
         cust = quot.customer
-        name = quot.customer_display_name or (cust.customer_name if cust else '')
+        name = quot.customer_print_name if cust else (quot.customer_display_name or '')
         d = quot.quotation_date
         date_str = d.strftime('%Y-%m-%d') if d else ''
         rows.append({
@@ -1177,14 +1178,14 @@ def export_inapp_quotations_items_excel(request):
     base_qs = inapp_quotations_filtered_qs(request)
     item_qs = (
         QuotationItem.objects.filter(quotation__in=base_qs)
-        .select_related('quotation', 'quotation__customer', 'item', 'alabama_item')
+        .select_related('quotation', 'quotation__customer', 'quotation__alabama_customer', 'item', 'alabama_item')
         .order_by('quotation_id', 'id')
     )
     rows = []
     for li in item_qs.iterator(chunk_size=1000):
         q = li.quotation
         cust = q.customer
-        name = q.customer_display_name or (cust.customer_name if cust else '')
+        name = q.customer_print_name if cust else (q.customer_display_name or '')
         ci = li.catalog_item
         item_no = ci.item_code if ci else ''
         item_name = ci.item_description if ci else ''
@@ -1358,7 +1359,7 @@ def _combined_export_item_rows(request):
         app_base = _apply_combined_total_filter(inapp_quotations_filtered_qs(request).filter(division='JUNAID'), request, 'grand_total')
         app_items = (
             QuotationItem.objects.filter(quotation__in=app_base)
-            .select_related('quotation', 'quotation__customer', 'quotation__salesman', 'item', 'alabama_item')
+            .select_related('quotation', 'quotation__customer', 'quotation__alabama_customer', 'quotation__salesman', 'item', 'alabama_item')
             .order_by('quotation_id', 'id')
         )
         for li in app_items.iterator(chunk_size=1000):
@@ -2843,6 +2844,7 @@ def edit_quotation(request, quotation_id):
         'salesmen': salesmen,
         'firms': firms,
         'catalog_division': catalog_division,
+        'customer_division': 'ALABAMA' if quotation.division == 'ALABAMA' else '',
         'quotation_items': quotation.items.all(),
         'source_email': getattr(_agent_draft_for_quotation(quotation), 'tracked_email', None),
     })
@@ -3205,7 +3207,7 @@ def _build_default_send_message(quotation, source_email):
     _accepted_substitute_items above), and any item(s) that couldn't be quoted
     at all for the same reason (see _unmatched_no_brand_items above)."""
     company = 'Alabama' if quotation.division == 'ALABAMA' else 'Junaid World'
-    display_name = quotation.customer_display_name or (quotation.customer.customer_name if quotation.customer_id else '')
+    display_name = quotation.customer_print_name if quotation.customer_id else (quotation.customer_display_name or '')
     date_str = quotation.quotation_date.strftime('%d-%m-%Y') if quotation.quotation_date else ''
 
     lines = [f"Dear {display_name},", ""]
@@ -3482,7 +3484,7 @@ def export_quotation_to_excel(request, quotation_id):
     row_num += 2
 
     # Quotation info
-    display_name = quotation.customer_display_name or quotation.customer.customer_name
+    display_name = quotation.customer_print_name
     order_info = [
         ("Quotation Number:", quotation.quotation_number),
         ("Date:", quotation.quotation_date.strftime("%d-%m-%Y")),
@@ -3660,7 +3662,7 @@ def generate_junaid_quotation(buffer, quotation):
     ]))
 
     # Use customer_display_name if available, otherwise use customer.customer_name
-    display_name = quotation.customer_display_name or quotation.customer.customer_name
+    display_name = quotation.customer_print_name
     customer_data = [
         [Paragraph('Customer Information', styles['SectionHeader'])],
         [Paragraph(f'<b>Name:</b> {display_name}', styles['Normal'])],
@@ -3880,7 +3882,7 @@ def generate_alabama_quotation(buffer, quotation):
     ]))
 
     # Use customer_display_name if available, otherwise use customer.customer_name
-    display_name = quotation.customer_display_name or quotation.customer.customer_name
+    display_name = quotation.customer_print_name
     customer_data = [
         [Paragraph('Customer Information', styles['SectionHeader'])],
         [Paragraph(f'<b>Name:</b> {display_name}', styles['Normal'])],

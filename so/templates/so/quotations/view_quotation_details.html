@@ -1273,9 +1273,9 @@
                     </div>
                     <div class="info-item">
                         <span class="info-label">Customer Name</span>
-                        <span class="info-value">{{ quotation.customer_display_name|default:quotation.customer.customer_name }}</span>
+                        <span class="info-value">{{ quotation.customer_print_name }}</span>
                         {% if quotation.customer_display_name %}
-                        <span style="font-size: 12px; color: var(--sap-gray-500);">({{ quotation.customer.customer_name }})</span>
+                        <span style="font-size: 12px; color: var(--sap-gray-500);">({{ quotation.customer_base_name }})</span>
                         {% endif %}
                     </div>
                     <div class="info-item">
@@ -1894,7 +1894,7 @@
                         </div>
                         <div class="mb-3">
                             <label for="id_message" class="form-label">Message (optional)</label>
-                            <textarea class="form-control" id="id_message" name="message" rows="8" placeholder="Dear {{ quotation.customer_display_name|default:quotation.customer.customer_name }},&#10;&#10;Please find attached our quotation {{ quotation.quotation_number }}...">{% if source_email %}{{ default_send_message }}{% endif %}</textarea>
+                            <textarea class="form-control" id="id_message" name="message" rows="8" placeholder="Dear {{ quotation.customer_print_name }},&#10;&#10;Please find attached our quotation {{ quotation.quotation_number }}...">{% if source_email %}{{ default_send_message }}{% endif %}</textarea>
                             <div class="form-text">
                                 Leave blank to use the default message. The quotation PDF is attached automatically.
                                 {% if source_email %}Edit or remove the pre-filled text below before sending, including the default-brand note if present.{% endif %}
