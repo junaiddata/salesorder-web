@@ -1811,6 +1811,10 @@ def quotation_upload(request):
                         )
                         for it in data['items']
                     ])
+                # keep Alabama's customer table (names + empty salesmen) in step with the file; never fails the upload
+                from .customer_sync import sync_customers_from_rows
+                sync_customers_from_rows(
+                    (d['customer_code'], d['customer_name'], d['salesman_name']) for d in doc_rows.values())
 
             messages.success(
                 request,

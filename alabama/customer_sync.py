@@ -87,3 +87,64 @@ def link_alabama_customer(junaid_customer, current=None):
         defaults={'customer_name': clean_name(getattr(junaid_customer, 'customer_name', '')) or code,
                   'salesman': getattr(junaid_customer, 'salesman', None), 'name_verified': False})
     return ac
+
+
+class SalesmanResolver:
+    """Alabama file salesman text -> so.Salesman id, through the Settings mapping (AlabamaSalesmanMapping).
+
+    Only a clean, single match counts; anything else resolves to None (the customer simply keeps no salesman)."""
+
+    def __init__(self):
+        from collections import defaultdict
+        from so.models import Salesman
+        from .models import AlabamaSalesmanMapping
+        self.mapping = {(raw or '').strip().lower(): (norm or '').strip()
+                        for raw, norm in AlabamaSalesmanMapping.objects.values_list('raw_name', 'normalized_name')}
+        self.by_name = defaultdict(list)
+        for pk, name in Salesman.objects.values_list('pk', 'salesman_name'):
+            self.by_name[(name or '').strip().upper()].append(pk)
+
+    @staticmethod
+    def usable(text):
+        t = (text or '').strip()
+        return bool(t) and t not in PLACEHOLDER_NAMES and not (t.startswith('-') and t.endswith('-'))
+
+    def resolve(self, text):
+        """(canonical name, so.Salesman id or None, note)."""
+        text = (text or '').strip()
+        canonical = self.mapping.get(text.lower(), text)
+        ids = self.by_name.get(canonical.strip().upper()) or self.by_name.get(text.upper()) or []
+        if len(ids) == 1:
+            return canonical, ids[0], ''
+        return canonical, None, 'several salesmen share this name' if len(ids) > 1 else 'no matching salesman'
+
+
+def sync_customers_from_rows(rows):
+    """After a SAP quotation / sales order upload: keep Alabama's customer table in step with the file.
+
+    `rows` = iterable of (customer code, customer name, salesman text). Per unique code the customer is found or
+    created and takes the file's name (same rules as the other uploads), and an EMPTY salesman is filled when the
+    salesman text resolves cleanly. Writes only AlabamaCustomer. Never raises: a problem here must not fail an upload.
+    Returns (customers touched, salesmen filled)."""
+    from django.db import transaction
+    from .models import AlabamaCustomer
+    touched = filled = 0
+    try:
+        with transaction.atomic():                       # savepoint: a failure here leaves the upload's own data alone
+            cache, resolver, seen = {}, SalesmanResolver(), {}
+            for code, name, salesman in rows:
+                code = (code or '').strip()
+                if not code or code in seen:
+                    continue
+                seen[code] = (name, salesman)
+            for code, (name, salesman) in seen.items():
+                customer = get_or_create_alabama_customer(code[:CODE_MAX], name, cache=cache)
+                touched += 1
+                if customer.salesman_id is None and resolver.usable(salesman):
+                    sid = resolver.resolve(salesman)[1]
+                    if sid:
+                        AlabamaCustomer.objects.filter(pk=customer.pk, salesman__isnull=True).update(salesman_id=sid)
+                        filled += 1
+    except Exception:
+        return 0, 0
+    return touched, filled

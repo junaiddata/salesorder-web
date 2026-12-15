@@ -415,6 +415,7 @@ def salesorder_upload(request):
                         existing_map = {o.so_number: o for o in AlabamaSalesOrder.objects.filter(so_number__in=so_numbers)}
                         to_create = []
                         to_update = []
+                        defaults_for_sync = []
 
                         for row in header_df.itertuples(index=False):
                             so_no = row.so_number
@@ -445,6 +446,7 @@ def salesorder_upload(request):
                             else:
                                 defaults["vat_number"] = ""
 
+                            defaults_for_sync.append(defaults)
                             obj = existing_map.get(so_no)
                             if obj is None:
                                 to_create.append(AlabamaSalesOrder(so_number=so_no, **defaults))
@@ -452,6 +454,11 @@ def salesorder_upload(request):
                                 for k, v in defaults.items():
                                     setattr(obj, k, v)
                                 to_update.append(obj)
+
+                        # keep Alabama's customer table (names + empty salesmen) in step with the file; never fails the upload
+                        from .customer_sync import sync_customers_from_rows
+                        sync_customers_from_rows(
+                            (d['customer_code'], d['customer_name'], d['salesman_name']) for d in defaults_for_sync)
 
                         if to_create:
                             AlabamaSalesOrder.objects.bulk_create(to_create, batch_size=2000)
