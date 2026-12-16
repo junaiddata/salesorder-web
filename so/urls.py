@@ -15,6 +15,7 @@ from . import item_monthly_sales_views
 from . import item_average_sales_views
 from . import item_monthly_sales_budget
 from . import item_monthly_sales_qty
+from . import item_monthly_sales_customers
 from . import po_receiving_views
 from . import po_updates_export
 from . import finance_statement_views
@@ -271,6 +272,8 @@ urlpatterns += [
     path('item-monthly-sales/price/', item_monthly_sales_qty.save_plan_price, name='item_monthly_sales_price'),
     path('item-monthly-sales/percent/', item_monthly_sales_qty.save_plan_percent, name='item_monthly_sales_percent'),
     path('item-monthly-sales/closing-stock/', item_monthly_sales_qty.save_closing_stock, name='item_monthly_sales_closing_stock'),
+    path('item-monthly-sales/customers/', item_monthly_sales_customers.item_monthly_sales_customers, name='item_monthly_sales_customers'),
+    path('item-monthly-sales/customers/items/', item_monthly_sales_customers.item_monthly_sales_customer_items, name='item_monthly_sales_customer_items'),
     path('item-average-sales/', item_average_sales_views.item_average_sales, name='item_average_sales'),
     path('item-average-sales/price/', item_average_sales_views.save_item_average_price, name='item_average_sales_price'),
     path('item-average-sales/cost/', item_average_sales_views.save_item_average_cost, name='item_average_sales_cost'),

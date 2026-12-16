@@ -290,6 +290,7 @@
       <span class="hint">{% if pmode == 'avg' %}Showing the average price of each month, weighted by quantity (total value &divide; total quantity).{% else %}Showing the latest price of each month.{% endif %} Click a price to see every invoice line of that month. Returns, cancelled invoices and zero-price lines are not included.</span>
       {% endif %}
       {% if plan %}
+      <div class="view-switch"><a class="on">Item wise</a><a href="{% url 'item_monthly_sales_customers' %}?{{ qs_noview }}">Customer wise</a></div>
       <span class="hint">Proposed Sales Budget = quantity x Last Month Avg Selling Price{% if can_edit_budget %}. Type a price and press Enter (clear the box to go back to the last month average); it is the Avg Selling Price {{ budget_year }} of Item Average Sales. Closing Stock {{ closing_year }} is typed the same way (clear the box = nothing entered){% endif %}. PDF without a brand filter lists only items with sales, a budget or a closing stock.</span>
       {% elif view == 'qty' %}
       <span class="hint">All items are listed, with or without sales. {{ budget_label }} is a quantity for the whole company{% if can_edit_budget %} &ndash; type a whole number and press Enter (clear the box to remove it){% endif %}. PDF without a brand filter lists only items with sales or a budget.</span>

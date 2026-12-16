@@ -1,0 +1,364 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Customer wise Proposed Qty for {{ budget_year }}</title>
+  <link href="https://fonts.googleapis.com/css2?family=DM+Sans:wght@400;500;600;700&display=swap" rel="stylesheet">
+  <style>
+    :root { --bg:#f8fafc; --surface:#fff; --text:#1e293b; --text-secondary:#64748b; --border:#e2e8f0; --border-light:#f1f5f9; --primary:#2C5530; --primary-dark:#1e3d21; --radius:12px; --radius-sm:8px; }
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    body { font-family: 'DM Sans', system-ui, sans-serif; background: var(--bg); color: var(--text); line-height: 1.5; }
+    .container { padding: 16px 12px 40px; }
+    .header { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 12px; margin-bottom: 16px; }
+    .header h1 { font-size: 1.5rem; font-weight: 700; }
+    .header p { color: var(--text-secondary); font-size: 0.875rem; }
+    .btn { display: inline-flex; align-items: center; padding: 9px 16px; font-size: 0.875rem; font-weight: 600; border-radius: var(--radius-sm); border: none; cursor: pointer; text-decoration: none; }
+    .btn-primary { background: var(--primary); color: #fff; }
+    .btn-secondary { background: var(--surface); color: var(--text); border: 1px solid var(--border); }
+    .card { background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius); box-shadow: 0 1px 3px rgba(0,0,0,.06); }
+    .filters-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(140px, 1fr)); gap: 12px; padding: 16px 18px; align-items: end; margin-bottom: 0; }
+    .field label { display: block; font-size: 0.8rem; font-weight: 500; color: var(--text-secondary); margin-bottom: 4px; }
+    .input, .select { width: 100%; padding: 9px 11px; font-size: 0.875rem; font-family: inherit; color: var(--text); background: var(--surface); border: 1px solid var(--border); border-radius: 6px; }
+    .multi-select { position: relative; }
+    .select-box { display: flex; width: 100%; padding: 9px 11px; font-size: 0.875rem; background: var(--surface); border: 1px solid var(--border); border-radius: 6px; cursor: pointer; white-space: nowrap; overflow: hidden; }
+    .options-container { display: none; position: absolute; top: calc(100% + 4px); left: 0; min-width: 260px; max-height: 280px; overflow-y: auto; background: var(--surface); border: 1px solid var(--border); border-radius: 6px; box-shadow: 0 4px 6px -1px rgba(0,0,0,.12); z-index: 100; }
+    .options-container.active { display: block; }
+    .option-label { display: flex; align-items: center; gap: 8px; padding: 8px 12px; cursor: pointer; font-size: 0.85rem; }
+    .option-label:hover { background: var(--bg); }
+    .option-label.option-hidden { display: none; }
+    .search-box-container { padding: 8px; border-bottom: 1px solid var(--border); background: var(--surface); position: sticky; top: 0; }
+    .search-box { width: 100%; padding: 6px 10px; font-size: .813rem; font-family: inherit; background: var(--bg); border: 1px solid var(--border); border-radius: 6px; }
+    .options-actions { display: flex; justify-content: space-between; margin-top: 6px; }
+    .options-action-btn { font-size: .68rem; font-weight: 700; font-family: inherit; color: var(--primary); background: none; border: none; cursor: pointer; text-transform: uppercase; }
+    .options-action-btn.danger { color: #b91c1c; }
+    .view-bar { display: flex; align-items: center; flex-wrap: wrap; gap: 12px; margin: 12px 0; }
+    .view-switch { display: inline-flex; border: 1px solid var(--border); border-radius: var(--radius-sm); overflow: hidden; background: var(--surface); }
+    .view-switch a { padding: 8px 16px; font-size: .875rem; font-weight: 600; color: var(--text-secondary); text-decoration: none; }
+    .view-switch a.on { background: var(--primary); color: #fff; }
+    .hint { font-size: .8rem; color: var(--text-secondary); }
+    .totals { display: grid; grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); gap: 10px; margin-bottom: 12px; }
+    .total { padding: 10px 14px; }
+    .total span { display: block; font-size: .74rem; color: var(--text-secondary); }
+    .total strong { font-size: 1.15rem; font-variant-numeric: tabular-nums; }
+    .table-card { overflow: auto; }
+    table { width: 100%; border-collapse: collapse; }
+    thead th { padding: 10px 8px; font-size: .85rem; font-weight: 700; background: var(--bg); border-bottom: 1px solid var(--border); text-align: right; white-space: nowrap; }
+    thead th.left, tbody td.left { text-align: left; }
+    tbody td { padding: 7px 8px; font-size: .82rem; border-bottom: 1px solid var(--border-light); text-align: right; font-variant-numeric: tabular-nums; white-space: nowrap; }
+    tbody td.left { white-space: normal; }
+    tbody tr:hover td { background: #fafbfc; }
+    tr.sum td { font-weight: 700; background: var(--bg); border-top: 2px solid var(--border); }
+    .strong { font-weight: 700; }
+    .sub { display: block; font-size: .72rem; color: var(--text-secondary); }
+    a.link { color: var(--primary); font-weight: 700; text-decoration: none; }
+    a.link:hover { text-decoration: underline; }
+    .empty-state { text-align: center; padding: 40px 20px; color: var(--text-secondary); }
+    .table-footer { display: flex; justify-content: space-between; flex-wrap: wrap; gap: 10px; padding: 10px 16px; background: var(--bg); font-size: .813rem; color: var(--text-secondary); }
+    .pagination { display: flex; gap: 6px; align-items: center; }
+    .pagination a { padding: 5px 12px; border: 1px solid var(--border); border-radius: 6px; background: var(--surface); color: var(--text); text-decoration: none; }
+    .modal-bg { position: fixed; inset: 0; background: rgba(15,23,42,.45); display: none; align-items: center; justify-content: center; z-index: 500; padding: 16px; }
+    .modal-bg.active { display: flex; }
+    .cust-modal { background: var(--surface); border-radius: var(--radius); box-shadow: 0 10px 30px rgba(0,0,0,.25); width: 100%; max-width: 1100px; max-height: 88vh; display: flex; flex-direction: column; }
+    .cm-head { display: flex; justify-content: space-between; align-items: flex-start; gap: 12px; padding: 14px 18px; border-bottom: 1px solid var(--border); }
+    .cm-head h3 { font-size: 1.05rem; }
+    .cm-close { border: none; background: none; font-size: 1.6rem; line-height: 1; cursor: pointer; color: var(--text-secondary); }
+    .cm-tools { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; padding: 10px 18px; border-bottom: 1px solid var(--border-light); }
+    .cm-tools .input { max-width: 260px; }
+    .cm-body { overflow: auto; }
+    .cm-body table { min-width: 800px; }
+    .cm-body thead th { position: sticky; top: 0; z-index: 2; }
+    .cm-body table { table-layout: auto; }
+    .cm-body tfoot td { position: sticky; bottom: 0; background: var(--bg); font-weight: 700; border-top: 2px solid var(--border);
+                        padding: 9px 8px; font-size: .85rem; text-align: right; white-space: nowrap; font-variant-numeric: tabular-nums; }
+    .cm-body tfoot td.left { text-align: left; }
+    /* the same breathing room at both ends of every row, header, body and total */
+    .cm-body th:first-child, .cm-body td:first-child { padding-left: 18px; }
+    .cm-body th:last-child, .cm-body td:last-child { padding-right: 18px; }
+    .cm-body tbody td.left .sub { max-width: 340px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .cm-msg { padding: 24px; text-align: center; color: var(--text-secondary); }
+    .cm-msg.err { color: #b91c1c; font-weight: 700; }
+    h2 { font-size: 1.05rem; padding: 12px 16px 0; }
+  </style>
+</head>
+<body>
+  <div class="container" id="cust-root" data-items-url="{% url 'item_monthly_sales_customer_items' %}" data-qs="{{ querystring }}">
+    <header class="header">
+      <div>
+        <h1>Customer wise Proposed Qty for {{ budget_year }}</h1>
+        <p>Customers with sales in at least one of {% for y in years %}{{ y }}{% if not forloop.last %}, {% endif %}{% endfor %}{% if only_plan %} &middot; your own customers{% endif %}</p>
+      </div>
+      <div><a class="btn btn-secondary" href="{% url 'home' %}">Home</a></div>
+    </header>
+
+    <div class="card">
+      <form class="filters-grid" method="get">
+        <div class="field"><label>Search item</label><input class="input" type="text" name="q" value="{{ filters.q }}" placeholder="Item code or description..."></div>
+        <div class="field"><label>Search customer</label><input class="input" type="text" name="cq" value="{{ filters.cq }}" placeholder="Customer code or name..."></div>
+        <div class="field"><label>Store</label>
+          <select class="select" name="store">
+            <option value="">All</option>
+            <option value="HO" {% if filters.store == 'HO' %}selected{% endif %}>HO</option>
+            <option value="Others" {% if filters.store == 'Others' %}selected{% endif %}>Others</option>
+          </select></div>
+        <div class="field"><label>Brand</label>
+          <div class="multi-select">
+            <div class="select-box" id="brand-trigger"><span id="brand-text">All Brands</span></div>
+            <div class="options-container" id="brand-options">
+              <div class="search-box-container">
+                <input type="text" id="brand-search" class="search-box" placeholder="Search..." autocomplete="off">
+                <div class="options-actions">
+                  <button type="button" class="options-action-btn" data-action="select-all">Select all</button>
+                  <button type="button" class="options-action-btn danger" data-action="clear-all">Clear all</button>
+                </div>
+              </div>
+              {% for b in brands %}<label class="option-label"><input type="checkbox" name="brand" value="{{ b }}" {% if b in filters.brand_filter %}checked{% endif %}><span>{{ b }}</span></label>{% endfor %}
+            </div>
+          </div></div>
+        {% if not only_plan %}<div class="field"><label>Salesman</label>
+          <div class="multi-select">
+            <div class="select-box" id="salesman-trigger"><span id="salesman-text">All Salesmen</span></div>
+            <div class="options-container" id="salesman-options">
+              <div class="search-box-container">
+                <input type="text" id="salesman-search" class="search-box" placeholder="Search..." autocomplete="off">
+                <div class="options-actions">
+                  <button type="button" class="options-action-btn" data-action="select-all">Select all</button>
+                  <button type="button" class="options-action-btn danger" data-action="clear-all">Clear all</button>
+                </div>
+              </div>
+              {% for s in salesmen %}<label class="option-label"><input type="checkbox" name="salesman" value="{{ s }}" {% if s in filters.salesman_filter %}checked{% endif %}><span>{{ s }}</span></label>{% endfor %}
+            </div>
+          </div></div>{% endif %}
+        <div class="field"><label>Per Page</label><input class="input" type="number" name="page_size" min="10" max="200" value="{{ filters.page_size }}"></div>
+        <div class="field" style="display:flex;gap:8px;">
+          <a class="btn btn-secondary" href="{% url 'item_monthly_sales_customers' %}">Clear</a>
+          <button class="btn btn-primary" type="submit">Apply</button>
+        </div>
+        <div class="field" style="display:flex;gap:8px;">
+          <a class="btn btn-secondary" id="x-xlsx" href="?{{ querystring }}{% if chosen %}&customer={{ chosen.customer|urlencode }}{% endif %}&export=xlsx" title="Excel with every customer and item{% if chosen %} of the selected customer{% endif %}">Excel</a>
+          <a class="btn btn-secondary" id="x-pdf" href="?{{ querystring }}{% if chosen %}&customer={{ chosen.customer|urlencode }}{% endif %}&export=pdf" title="PDF of {% if chosen %}the selected customer's items{% else %}the customer list{% endif %}">PDF</a>
+        </div>
+      </form>
+    </div>
+
+    <div class="view-bar">
+      <div class="view-switch">
+        <a href="{% url 'item_monthly_sales' %}?{{ item_wise_qs }}{% if item_wise_qs %}&{% endif %}view={{ plan_view }}">Item wise</a>
+        <a class="on">Customer wise</a>
+      </div>
+      <span class="hint">Proposed Qty = (qty of {% for y in years %}{{ y }}{% if not forloop.last %} + {% endif %}{% endfor %}) &divide; {{ years|length }}, like Avg Qty ({{ years|length }} yrs). Proposed Budget = Proposed Qty x the item's price on the Proposed Qty for {{ budget_year }} tab (items without a price add nothing). {{ years|last }} is a year to date.</span>
+    </div>
+
+    <div class="totals">
+      <div class="card total"><span>Customers</span><strong>{{ grand.customers }}</strong></div>
+      <div class="card total"><span>Total Proposed Qty {{ budget_year }}</span><strong>{{ grand.proposed|floatformat:"-2g" }}</strong></div>
+      <div class="card total"><span>Total Proposed Budget {{ budget_year }}</span><strong>{{ grand.budget|floatformat:"2g" }}</strong></div>
+    </div>
+
+    {% if not_found %}<div class="card empty-state">That customer has no sales in the selected filters. <a class="link" href="?{{ querystring }}">Back to all customers</a></div>{% endif %}
+
+    {% if chosen %}
+    <div class="card table-card" style="margin-bottom:16px;">
+      <h2>{{ chosen.name }}{% if chosen.code %} <span class="hint">({{ chosen.code }})</span>{% endif %} &middot; <a class="link" href="?{{ querystring }}">Back to all customers</a></h2>
+      <table>
+        <thead><tr>
+          <th class="left">Item</th><th class="left">Brand</th>
+          {% for y in years %}<th>Qty {{ y }}</th>{% endfor %}
+          <th>Proposed Qty {{ budget_year }}</th><th>Price</th><th>Proposed Budget {{ budget_year }}</th>
+        </tr></thead>
+        <tbody>
+          {% for r in detail %}<tr>
+            <td class="left"><span class="strong">{{ r.item_code }}</span><span class="sub">{{ r.description }}</span></td>
+            <td class="left">{{ r.brand }}</td>
+            {% for v in r.years %}<td>{% if v %}{{ v|floatformat:"-2g" }}{% endif %}</td>{% endfor %}
+            <td class="strong">{{ r.proposed|floatformat:"-2g" }}</td>
+            <td>{% if r.price is not None %}{{ r.price|floatformat:"2g" }}{% endif %}</td>
+            <td class="strong">{% if r.budget is not None %}{{ r.budget|floatformat:"2g" }}{% endif %}</td>
+          </tr>{% endfor %}
+          <tr class="sum"><td class="left">Total</td><td></td>
+            {% for v in detail_total.years %}<td>{% if v %}{{ v|floatformat:"-2g" }}{% endif %}</td>{% endfor %}
+            <td>{{ detail_total.proposed|floatformat:"-2g" }}</td><td></td><td>{{ detail_total.budget|floatformat:"2g" }}</td></tr>
+        </tbody>
+      </table>
+    </div>
+    {% endif %}
+
+    <div class="card table-card">
+      {% if customers %}
+      <table>
+        <thead><tr>
+          <th class="left">Customer</th><th>Items</th>
+          {% for y in years %}<th>Qty {{ y }}</th>{% endfor %}
+          <th>Proposed Qty {{ budget_year }}</th><th>Proposed Budget {{ budget_year }}</th>
+        </tr></thead>
+        <tbody>
+          {% for c in customers %}<tr>
+            <td class="left"><a class="link cust-open" data-customer="{{ c.customer }}" href="?{{ querystring }}&customer={{ c.customer|urlencode }}">{{ c.name }}</a>{% if c.code %}<span class="sub">{{ c.code }}</span>{% endif %}</td>
+            <td>{{ c.items }}</td>
+            {% for v in c.years %}<td>{{ v|floatformat:"-2g" }}</td>{% endfor %}
+            <td class="strong">{{ c.proposed|floatformat:"-2g" }}</td>
+            <td class="strong">{{ c.budget|floatformat:"2g" }}{% if c.unpriced %}<span class="sub">{{ c.unpriced }} item{{ c.unpriced|pluralize }} without a price</span>{% endif %}</td>
+          </tr>{% endfor %}
+        </tbody>
+      </table>
+      <div class="table-footer">
+        <span>{{ page_obj.paginator.count }} customer{{ page_obj.paginator.count|pluralize }} &middot; click a customer to see the items</span>
+        <div class="pagination">
+          {% if page_obj.has_previous %}<a href="?{{ querystring }}&page={{ page_obj.previous_page_number }}">&laquo; Prev</a>{% endif %}
+          <span>Page {{ page_obj.number }} of {{ page_obj.paginator.num_pages }}</span>
+          {% if page_obj.has_next %}<a href="?{{ querystring }}&page={{ page_obj.next_page_number }}">Next &raquo;</a>{% endif %}
+        </div>
+      </div>
+      {% else %}
+      <div class="empty-state">No customers found for the selected filters.</div>
+      {% endif %}
+    </div>
+  </div>
+
+  <div class="modal-bg" id="cm-bg">
+    <div class="cust-modal" role="dialog" aria-modal="true" aria-labelledby="cm-title">
+      <div class="cm-head">
+        <div><h3 id="cm-title"></h3><div class="hint" id="cm-sub"></div></div>
+        <button type="button" class="cm-close" id="cm-close" aria-label="Close">&times;</button>
+      </div>
+      <div class="cm-tools">
+        <input class="input" type="search" id="cm-search" placeholder="Find an item...">
+        <a class="btn btn-secondary" id="cm-xlsx" href="#">Excel</a>
+        <a class="btn btn-secondary" id="cm-pdf" href="#">PDF</a>
+        <span class="hint" id="cm-count"></span>
+      </div>
+      <div class="cm-body">
+        <div class="cm-msg" id="cm-msg">Loading...</div>
+        <table id="cm-table" style="display:none"><thead></thead><tbody></tbody><tfoot></tfoot></table>
+      </div>
+    </div>
+  </div>
+
+  <script>
+    (function () {
+      var root = document.getElementById('cust-root');
+      var bg = document.getElementById('cm-bg');
+      var msg = document.getElementById('cm-msg');
+      var table = document.getElementById('cm-table');
+      var search = document.getElementById('cm-search');
+      var counter = document.getElementById('cm-count');
+      var current = '';
+      function el(tag, text, cls) {
+        var e = document.createElement(tag);
+        if (text !== undefined && text !== null) e.textContent = text;
+        if (cls) e.className = cls;
+        return e;
+      }
+      function cell(tag, text, left, cls) { return el(tag, text, ((left ? 'left ' : '') + (cls || '')).trim()); }
+      function close() { bg.classList.remove('active'); current = ''; }
+      function fail(text) { table.style.display = 'none'; msg.style.display = 'block'; msg.className = 'cm-msg err'; msg.textContent = text; }
+      function url(extra) {
+        var qs = root.getAttribute('data-qs');
+        return (qs ? '?' + qs + '&' : '?') + 'customer=' + encodeURIComponent(current) + (extra || '');
+      }
+      function show(d) {
+        document.getElementById('cm-title').textContent = d.name + (d.code ? ' (' + d.code + ')' : '');
+        document.getElementById('cm-sub').textContent = d.rows.length + ' item' + (d.rows.length === 1 ? '' : 's') +
+          (d.unpriced ? ' · ' + d.unpriced + ' without a price (no budget for them)' : '');
+        var head = table.tHead; head.innerHTML = '';
+        var tr = el('tr');
+        tr.appendChild(cell('th', 'Item', true)); tr.appendChild(cell('th', 'Brand', true));
+        d.years.forEach(function (y) { tr.appendChild(cell('th', 'Qty ' + y)); });
+        tr.appendChild(cell('th', 'Proposed Qty ' + d.year)); tr.appendChild(cell('th', 'Price')); tr.appendChild(cell('th', 'Proposed Budget ' + d.year));
+        head.appendChild(tr);
+        var body = table.tBodies[0]; body.innerHTML = '';
+        d.rows.forEach(function (r) {
+          var row = el('tr');
+          var first = cell('td', null, true);
+          first.appendChild(el('span', r.item, 'strong')); first.appendChild(el('span', r.desc, 'sub'));
+          row.appendChild(first); row.appendChild(cell('td', r.brand, true));
+          r.qty.forEach(function (q) { row.appendChild(cell('td', q)); });
+          row.appendChild(cell('td', r.proposed, false, 'strong')); row.appendChild(cell('td', r.price));
+          row.appendChild(cell('td', r.budget, false, 'strong'));
+          row.setAttribute('data-find', (r.item + ' ' + r.desc + ' ' + r.brand).toLowerCase());
+          body.appendChild(row);
+        });
+        var foot = table.tFoot; foot.innerHTML = '';
+        var ft = el('tr');
+        ft.appendChild(cell('td', 'Total', true)); ft.appendChild(cell('td', ''));
+        d.total.qty.forEach(function (q) { ft.appendChild(cell('td', q)); });
+        ft.appendChild(cell('td', d.total.proposed)); ft.appendChild(cell('td', '')); ft.appendChild(cell('td', d.total.budget));
+        foot.appendChild(ft);
+        msg.style.display = 'none'; table.style.display = '';
+        search.value = ''; counter.textContent = '';
+        document.getElementById('cm-xlsx').href = url('&export=xlsx');
+        document.getElementById('cm-pdf').href = url('&export=pdf');
+      }
+      function open(code) {
+        current = code;
+        document.getElementById('cm-title').textContent = 'Loading...';
+        document.getElementById('cm-sub').textContent = '';
+        table.style.display = 'none'; msg.style.display = 'block'; msg.className = 'cm-msg'; msg.textContent = 'Loading...';
+        bg.classList.add('active');
+        fetch(root.getAttribute('data-items-url') + url(), {credentials: 'same-origin', headers: {'Accept': 'application/json'}})
+          .then(function (r) { return r.json().then(function (d) { return {ok: r.ok, d: d}; }); })
+          .then(function (res) { if (code !== current) return; if (res.ok) show(res.d); else fail(res.d.error || 'Could not load the items.'); })
+          .catch(function () { if (code === current) fail('Could not load the items. Please try again.'); });
+      }
+      document.querySelectorAll('a.cust-open').forEach(function (a) {
+        a.addEventListener('click', function (e) {
+          if (e.ctrlKey || e.metaKey || e.shiftKey || e.button) return;     // keep "open in a new tab"
+          e.preventDefault(); open(a.getAttribute('data-customer'));
+        });
+      });
+      search.addEventListener('input', function () {
+        var term = this.value.toLowerCase().trim(), shown = 0, rows = table.tBodies[0].rows;
+        for (var i = 0; i < rows.length; i++) {
+          var ok = term === '' || rows[i].getAttribute('data-find').indexOf(term) !== -1;
+          rows[i].style.display = ok ? '' : 'none'; if (ok) shown++;
+        }
+        counter.textContent = term ? shown + ' of ' + rows.length + ' shown (totals are for all items)' : '';
+      });
+      document.getElementById('cm-close').addEventListener('click', close);
+      bg.addEventListener('click', function (e) { if (e.target === bg) close(); });
+      document.addEventListener('keydown', function (e) { if (e.key === 'Escape') close(); });
+    })();
+
+    function initMultiSelect(id, allText) {
+      var trigger = document.getElementById(id + '-trigger');
+      if (!trigger) return;
+      var options = document.getElementById(id + '-options');
+      var text = document.getElementById(id + '-text');
+      var search = document.getElementById(id + '-search');
+      var boxes = options.querySelectorAll('input[type="checkbox"]');
+      function label() {
+        var checked = Array.prototype.filter.call(boxes, function (b) { return b.checked; });
+        text.textContent = checked.length === 0 ? allText : checked.length === 1 ? checked[0].closest('.option-label').textContent.trim() : checked.length + ' Selected';
+      }
+      label();
+      boxes.forEach(function (b) { b.addEventListener('change', label); });
+      trigger.addEventListener('click', function (e) {
+        e.stopPropagation();
+        document.querySelectorAll('.options-container.active').forEach(function (o) { if (o !== options) o.classList.remove('active'); });
+        options.classList.toggle('active');
+        if (options.classList.contains('active')) search.focus();
+      });
+      options.addEventListener('click', function (e) { e.stopPropagation(); });
+      document.addEventListener('click', function () { options.classList.remove('active'); });
+      options.querySelectorAll('.options-action-btn').forEach(function (btn) {
+        btn.addEventListener('click', function () {
+          var selectAll = btn.getAttribute('data-action') === 'select-all';
+          boxes.forEach(function (b) {
+            var lbl = b.closest('.option-label');
+            if (selectAll) { if (!lbl.classList.contains('option-hidden')) b.checked = true; } else { b.checked = false; }
+          });
+          label();
+        });
+      });
+      search.addEventListener('input', function () {
+        var term = this.value.toLowerCase().trim();
+        options.querySelectorAll('.option-label').forEach(function (l) {
+          l.classList.toggle('option-hidden', term !== '' && l.textContent.toLowerCase().indexOf(term) === -1);
+        });
+      });
+    }
+    initMultiSelect('brand', 'All Brands');
+    initMultiSelect('salesman', 'All Salesmen');
+  </script>
+</body>
+</html>
