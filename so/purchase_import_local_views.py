@@ -90,12 +90,12 @@ def import_local_report(request):
     selected_year = int(year_param) if year_param.isdigit() else DEFAULT_YEAR
     status = request.GET.get('status', '').strip().upper()
     warehouse = request.GET.get('warehouse', '').strip()
-    purchaser = request.GET.get('purchaser', '').strip()
+    purchasers_sel = [p.strip() for p in request.GET.getlist('purchaser') if p.strip()]
 
     context = {
         'show_price': show_price, 'selected_year': selected_year,
         'month_names': [calendar.month_abbr[m] for m in range(1, 13)],
-        'filters': {'status': status, 'warehouse': warehouse, 'purchaser': purchaser},
+        'filters': {'status': status, 'warehouse': warehouse, 'purchaser': purchasers_sel},
     }
     if not show_price:
         return render(request, 'detailed_purchase_analysis/import_local.html', context)
@@ -105,8 +105,8 @@ def import_local_report(request):
         lines = lines.filter(purchaseorder__status=status)
     if warehouse:
         lines = lines.filter(warehouse_code=warehouse)
-    if purchaser:
-        lines = lines.filter(purchaseorder__salesman_name=purchaser)
+    if purchasers_sel:
+        lines = lines.filter(purchaseorder__salesman_name__in=purchasers_sel)
     report = build_report(lines)
 
     if request.GET.get('export') in ('xlsx', 'pdf'):
@@ -114,7 +114,7 @@ def import_local_report(request):
             ('Year', selected_year),
             ('Status', {'O': 'Open', 'C': 'Closed'}.get(status, 'All')),
             ('Warehouse', warehouse or 'All'),
-            ('Purchaser', purchaser or 'All'),
+            ('Purchaser', ', '.join(purchasers_sel) or 'All'),
         ]
         if request.GET.get('export') == 'pdf':
             return pdf_response(report, selected_year, filter_lines)

@@ -56,11 +56,30 @@
           <option value="">All</option>
           {% for w in warehouses %}<option value="{{ w }}" {% if filters.warehouse == w %}selected{% endif %}>{{ w }}</option>{% endfor %}
         </select></div>
-      <div><label for="f-pur">Purchaser</label>
-        <select class="select" id="f-pur" name="purchaser">
-          <option value="">All</option>
-          {% for p in purchasers %}<option value="{{ p }}" {% if filters.purchaser == p %}selected{% endif %}>{{ p }}</option>{% endfor %}
-        </select></div>
+      <div><label>Purchaser</label>
+        <details class="ms" id="f-pur">
+          <summary class="select" id="f-pur-label">All</summary>
+          <div class="ms-panel">
+            <div class="ms-actions">
+              <button type="button" class="btn" id="pur-all">Select all</button>
+              <button type="button" class="btn" id="pur-none">Clear all</button>
+            </div>
+            <div class="ms-list">
+              {% for p in purchasers %}<label class="ms-item"><input type="checkbox" name="purchaser" value="{{ p }}" {% if p in filters.purchaser %}checked{% endif %}> {{ p }}</label>{% endfor %}
+            </div>
+          </div>
+        </details></div>
+      <style>
+        .ms { position: relative; min-width: 200px; }
+        .ms > summary { cursor: pointer; list-style: none; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 260px; }
+        .ms > summary::-webkit-details-marker { display: none; }
+        .ms-panel { position: absolute; z-index: 20; top: 100%; left: 0; min-width: 260px; max-height: 340px; display: flex; flex-direction: column;
+          background: #fff; border: 1px solid #d1d5db; border-radius: 8px; box-shadow: 0 8px 24px rgba(0,0,0,.15); margin-top: 4px; }
+        .ms-actions { display: flex; gap: 8px; padding: 8px; border-bottom: 1px solid #e5e7eb; }
+        .ms-list { overflow-y: auto; padding: 4px 0; }
+        .ms-item { display: flex; gap: 8px; align-items: center; padding: 5px 10px; cursor: pointer; font-weight: 400; }
+        .ms-item:hover { background: #f3f4f6; }
+      </style>
       <button class="btn btn-primary" type="submit">Apply</button>
       <a class="btn" href="{% url 'purchase_import_local' %}">Clear</a>
       <a class="btn" href="?{{ querystring }}{% if querystring %}&{% endif %}export=xlsx">Excel</a>
@@ -118,6 +137,20 @@
   </div>
   <script>
     (function () {
+      var pur = document.getElementById('f-pur');
+      var purBoxes = Array.prototype.slice.call(pur.querySelectorAll('input[type=checkbox]'));
+      function purLabel() {
+        var n = purBoxes.filter(function (b) { return b.checked; });
+        document.getElementById('f-pur-label').textContent =
+          n.length === 0 || n.length === purBoxes.length ? 'All' :
+          n.length === 1 ? n[0].value : n.length + ' selected';
+      }
+      purBoxes.forEach(function (b) { b.addEventListener('change', purLabel); });
+      document.getElementById('pur-all').addEventListener('click', function () { purBoxes.forEach(function (b) { b.checked = true; }); purLabel(); });
+      document.getElementById('pur-none').addEventListener('click', function () { purBoxes.forEach(function (b) { b.checked = false; }); purLabel(); });
+      document.addEventListener('click', function (e) { if (!pur.contains(e.target)) pur.open = false; });
+      purLabel();
+
       var months = JSON.parse(document.getElementById('month-names').textContent);
       var details = Array.prototype.slice.call(document.querySelectorAll('#details tr'));
       var modal = document.getElementById('modal');
