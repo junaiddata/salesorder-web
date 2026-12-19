@@ -11,8 +11,8 @@ from reportlab.lib.pagesizes import A4
 from reportlab.platypus import BaseDocTemplate, Frame, PageTemplate, Paragraph, Spacer, Table, TableStyle
 
 from .commercial_pdf import (
-    CUSTOMER_ID, HEADING_TEXT, NAVY, RULE, S_CENTER, S_HEAD, S_RIGHT, S_TITLE, UOM, _closing, _date, _flat,
-    _goods_statement, _label, _legal, _num, _p, _parties, _qty, _t, _terms,
+    CUSTOMER_ID, NAVY, RULE, S_CENTER, S_HEAD, S_RIGHT, S_TITLE, UOM, _closing, _date, _flat,
+    _goods_statement, _label, heading_text, _legal, _num, _p, _parties, _qty, _t, _terms,
 )
 from .pdf_builder import (
     BOTTOM_RESERVED, CONTENT_W, LETTERHEAD_PATH, MARGIN_X, PAGE_H, TOP_RESERVED,
@@ -42,7 +42,7 @@ def _items_table(ci):
     w = [34, 52, 52, 60, CONTENT_W - fixed, 44, 44]
     rows = [[_p('PACK', S_HEAD), _p('GROSS W<br/>KG', S_HEAD), _p('NET W<br/>KG', S_HEAD), _p('CODE', S_HEAD),
              _p('ITEM DESCRIPTION', S_HEAD), _p('QTY', S_HEAD), _p('UNIT<br/>MEAS.', S_HEAD)]]
-    rows.append(['', '', '', '', _p(f'<b>{HEADING_TEXT}</b>'), '', ''])
+    rows.append(['', '', '', '', _p(f'<b>{heading_text(ci)}</b>'), '', ''])
     for l in ci.lines.all():
         if l.kind != 'item':
             continue

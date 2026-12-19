@@ -42,7 +42,11 @@ DELIVERY_TERMS = 'CFR CHATTOGRAM SEAPORT, BANGLADESH'
 PACKING = 'CARDBOARD BOXES'
 SHIPMENT_TEXT = '1X40 HQ FCL'
 GOODS_NAME = 'ARISTON BRAND ELECTRIC STORAGE WATER HEATERS'
-HEADING_TEXT = f'85161080 : {GOODS_NAME}'   # row above the items; not the HS code printed elsewhere
+HEADING_CODE = '85161090'                    # default code on the row above the items (not the HS code printed elsewhere)
+
+
+def heading_text(ci):
+    return f"{_t(ci.heading_code) or HEADING_CODE} : {GOODS_NAME}"
 DEFAULT_HS_CODE = '8516.10.90'
 IRC_NUMBER = '260318110056219'
 APPLICANT_BIN = '000514371-0510'
@@ -175,7 +179,7 @@ def _items_table(ci):
         ('LEFTPADDING', (0, 0), (-1, -1), 3), ('RIGHTPADDING', (0, 0), (-1, -1), 3),
     ]
     r = len(rows)
-    rows.append(['', '', '', '', _p(f'<b>{HEADING_TEXT}</b>'), '', '', '', ''])
+    rows.append(['', '', '', '', _p(f'<b>{heading_text(ci)}</b>'), '', '', '', ''])
     style.append(('SPAN', (4, r), (8, r)))
     for l in ci.lines.all():
         if l.kind != 'item':

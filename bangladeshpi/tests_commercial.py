@@ -109,7 +109,7 @@ class CommercialInvoiceTests(TestCase):
         ci.save()
         self.assertIn('000111222-0303', self._text()[1])
         self.assertNotIn('FREE SAMPLE', text)
-        self.assertIn('85161080 : ARISTON BRAND ELECTRIC STORAGE WATER HEATERS', text)
+        self.assertIn('85161090 : ARISTON BRAND ELECTRIC STORAGE WATER HEATERS', text)
         self.assertNotIn('TIN NO.:', text)             # issuing bank TIN left blank
         self.assertIn('260318110056219', text)          # default IRC number
         self.assertIn('000514371-0510', text)           # applicant BIN default
@@ -124,7 +124,7 @@ class CommercialInvoiceTests(TestCase):
     def test_edited_invoice_number_and_bank_tin(self):
         self.client.get(self.url)
         self.client.post(self.url, {'invoice_date': '2026-11-20', 'invoice_no': 'INV/55',
-                                    'issuing_bank_tin': '555666777', 'irc_number': '999000111', 'pi_date': '2026-10-16'})
+                                    'issuing_bank_tin': '555666777', 'irc_number': '999000111', 'pi_date': '2026-10-16', 'heading_code': '85161080'})
         self.client.post(self.url, {'action': 'refresh'})
         ci = BangladeshCommercialInvoice.objects.get()
         self.assertEqual((ci.invoice_no, ci.pi_ref_no), ('INV/55', 'BD/IMAA/2026/07A'))
@@ -132,6 +132,7 @@ class CommercialInvoiceTests(TestCase):
         self.assertIn('INV/55', text)
         self.assertIn('TIN NO.: 555666777', text)
         self.assertIn('999000111', text)
+        self.assertIn('85161080 : ARISTON BRAND', text)    # typed heading code
         self.assertEqual(text.count('16.10.2026'), 2)      # edited PI date: both places, kept after refresh
         self.assertNotIn('260318110056219', text)
         self.client.post(self.url, {'invoice_date': '2026-11-20', 'invoice_no': ''})
@@ -215,7 +216,7 @@ class PackingListTests(TestCase):
             f'pack_{line.pk}': '540', f'gross_{line.pk}': '6210.00', f'net_{line.pk}': '5670.00'})
         doc, text = self._text()
         for needle in ('PACKING LIST', 'BD/IMAA/2026/PL/07A', 'ANDRIS RS 30/3', '6,210.00', '5,670.00',
-                       '85161080 : ARISTON BRAND ELECTRIC STORAGE WATER HEATERS', 'OUR DELIVERY', 'BD/IMAA/2026/07A', 'ALSO NOTIFY'):
+                       '85161090 : ARISTON BRAND ELECTRIC STORAGE WATER HEATERS', 'OUR DELIVERY', 'BD/IMAA/2026/07A', 'ALSO NOTIFY'):
             self.assertIn(needle, text, needle)
         for banned in ('FREE SAMPLE', '(USD)', 'FOB CHARGES', 'CFR CHATTOGRAM, BANGLADESH', '9,180.00'):
             self.assertNotIn(banned, text, banned)
