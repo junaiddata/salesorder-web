@@ -6,6 +6,7 @@ from . import customer_analysis_views
 from . import sales_analysis_views
 from . import salesorder_views
 from . import quotation_combined_views
+from . import quotation_comments
 from . import credit_note_analysis_views
 from . import api_views
 from . import quotation_pdf
@@ -54,6 +55,7 @@ urlpatterns = [
         quotation_combined_views.export_combined_quotations_items_pdf,
         name='export_combined_quotations_items_pdf',
     ),
+    path('quotations/comments/<str:kind>/<str:ref>/add/', quotation_comments.add_quotation_comment, name='add_quotation_comment'),
     path('quotations/<str:q_number>/export-pdf/', quotation_pdf.export_quotation_pdf, name='export_quotation_pdf'),
     path('quotations/<str:q_number>/', views.quotation_detail, name='quotation_detail'),
     path('sales-orders/', salesorder_views.salesorder_list, name='salesorder_list'),

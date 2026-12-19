@@ -435,3 +435,31 @@ class AlabamaMediaLink(models.Model):
 
     def __str__(self):
         return f'{self.alabama_item.item_code} uses the files of Junaid {self.junaid_item.item_code}'
+
+
+class AlabamaQuotationComment(models.Model):
+    """Internal comment thread on an Alabama quotation (written by Alabama admins and salesmen).
+
+    One table for both kinds of Alabama quotation: `kind` 'SAP' -> `ref` is the SAP q_number,
+    'APP' -> `ref` is the in-app so.Quotation id. Never printed on a PDF or emailed.
+    """
+    KIND_SAP = 'SAP'
+    KIND_APP = 'APP'
+    KIND_CHOICES = ((KIND_SAP, 'SAP quotation'), (KIND_APP, 'App quotation'))
+
+    kind = models.CharField(max_length=3, choices=KIND_CHOICES)
+    ref = models.CharField(max_length=100)
+    text = models.TextField()
+    author = models.ForeignKey(
+        settings.AUTH_USER_MODEL, on_delete=models.SET_NULL, null=True, blank=True, related_name='+',
+    )
+    author_name = models.CharField(max_length=150, blank=True, default='')
+    author_role = models.CharField(max_length=20, blank=True, default='')   # 'Admin' | 'Salesman'
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ['created_at', 'id']
+        indexes = [models.Index(fields=['kind', 'ref'])]
+
+    def __str__(self):
+        return f"{self.kind} {self.ref} - {self.author_name}"

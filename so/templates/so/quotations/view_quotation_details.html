@@ -1654,6 +1654,8 @@
             </form>
         </div>
 
+        {% if quotation.division == 'ALABAMA' %}{% load alabama_comments %}{% alabama_quotation_comments 'APP' quotation.id %}{% endif %}
+
         <!-- Action Buttons -->
         <div class="action-area">
             {% if not is_incomplete_agent_quotation %}

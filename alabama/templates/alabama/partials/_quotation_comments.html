@@ -1,0 +1,72 @@
+{% if visible %}
+<div id="alabama-comments" style="margin:16px 0;">
+  <button type="button" id="alabama-comments-open"
+    style="display:inline-flex; align-items:center; gap:8px; padding:8px 16px; border:0; border-radius:8px; background:#1e3a5f; color:#fff; font-size:13.5px; font-weight:600; cursor:pointer;">
+    <i class="fas fa-comments"></i> Comments
+    <span style="font-size:11px; background:#fff; color:#1e3a5f; padding:1px 9px; border-radius:999px;">{{ comments|length }}</span>
+  </button>
+  <span style="font-size:11px; color:#64748b; margin-left:6px;">(internal, not in PDF)</span>
+
+  <div id="alabama-comments-modal" role="dialog" aria-modal="true" aria-labelledby="alabama-comments-title"
+       style="display:none; position:fixed; inset:0; z-index:20000; background:rgba(15,23,42,.55); align-items:center; justify-content:center; padding:16px;">
+    <div style="background:#fff; width:100%; max-width:620px; max-height:90vh; display:flex; flex-direction:column; border-radius:14px; overflow:hidden; box-shadow:0 20px 50px rgba(15,23,42,.35);">
+      <div style="background:linear-gradient(135deg,#1e3a5f,#2b5a8c); color:#fff; padding:16px 22px; display:flex; justify-content:space-between; align-items:center;">
+        <div>
+          <div id="alabama-comments-title" style="font-size:16px; font-weight:600;"><i class="fas fa-clock-rotate-left"></i> Comment History ({{ comments|length }})</div>
+          <div style="font-size:12px; opacity:.8;">Internal only &middot; never printed or emailed</div>
+        </div>
+        <button type="button" id="alabama-comments-close" aria-label="Close"
+          style="background:none; border:0; color:#fff; font-size:26px; line-height:1; cursor:pointer;">&times;</button>
+      </div>
+
+      <div id="alabama-comments-history" style="flex:1; overflow-y:auto; background:#f8fafc; padding:16px 22px;">
+        {% for c in comments %}
+        <div style="display:flex; gap:10px; {% if not forloop.last %}margin-bottom:12px;{% endif %}">
+          <div style="flex:0 0 34px; height:34px; border-radius:50%; display:flex; align-items:center; justify-content:center; font-size:13px; font-weight:700; text-transform:uppercase; color:#fff;
+            {% if c.author_role == 'Admin' %}background:#b91c1c;{% else %}background:#2b5a8c;{% endif %}">{{ c.author_name|default:"?"|slice:":1" }}</div>
+          <div style="flex:1; min-width:0; background:#fff; border:1px solid #e5e9f0; border-left:4px solid {% if c.author_role == 'Admin' %}#b91c1c{% else %}#2b5a8c{% endif %}; border-radius:8px; padding:8px 12px;">
+            <div style="display:flex; justify-content:space-between; align-items:center; gap:8px; flex-wrap:wrap; margin-bottom:4px;">
+              <span>
+                <strong style="font-size:13px; color:#1f2937;">{{ c.author_name|default:"Unknown" }}</strong>
+                <span style="display:inline-block; font-size:10.5px; font-weight:600; padding:1px 8px; border-radius:999px; margin-left:4px;
+                  {% if c.author_role == 'Admin' %}background:#fee2e2; color:#991b1b;{% else %}background:#e0ecf8; color:#1e3a5f;{% endif %}">{{ c.author_role|default:"—" }}</span>
+              </span>
+              <span style="font-size:11.5px; color:#6b7280;"><i class="far fa-clock"></i> {{ c.created_at|date:"d M Y, h:i A" }}</span>
+            </div>
+            <div style="font-size:13.5px; color:#374151; white-space:pre-wrap; word-break:break-word;">{{ c.text }}</div>
+          </div>
+        </div>
+        {% empty %}
+        <div style="color:#6b7280; font-size:13.5px; text-align:center; padding:28px 0;">No comments yet.</div>
+        {% endfor %}
+      </div>
+
+      <form method="post" action="{% url 'alabama:add_quotation_comment' kind ref %}" style="padding:14px 22px; border-top:1px solid #e2e8f0; background:#fff;">
+        <input type="hidden" name="csrfmiddlewaretoken" value="{{ csrf_token }}">
+        <input type="hidden" name="next" value="{{ request.path }}?alabama_comments=open">
+        <textarea name="text" rows="3" maxlength="{{ max_len }}" required placeholder="Write a comment as {{ my_role }}..."
+          style="width:100%; padding:8px 10px; border:1px solid #cbd5e1; border-radius:6px; font-size:13.5px;"></textarea>
+        <div style="text-align:right; margin-top:8px;">
+          <button type="submit" style="padding:7px 16px; border:0; border-radius:6px; background:#1e3a5f; color:#fff; font-size:13px; cursor:pointer;">Add Comment</button>
+        </div>
+      </form>
+    </div>
+  </div>
+</div>
+<script>
+  (function () {
+    var modal = document.getElementById('alabama-comments-modal');
+    var hist = document.getElementById('alabama-comments-history');
+    function open() { modal.style.display = 'flex'; hist.scrollTop = hist.scrollHeight; }
+    function close() { modal.style.display = 'none'; }
+    document.getElementById('alabama-comments-open').addEventListener('click', open);
+    document.getElementById('alabama-comments-close').addEventListener('click', close);
+    modal.addEventListener('click', function (e) { if (e.target === modal) close(); });
+    document.addEventListener('keydown', function (e) { if (e.key === 'Escape') close(); });
+    if (/[?&]alabama_comments=open/.test(location.search)) {   // reopen after posting a comment
+      open();
+      if (history.replaceState) history.replaceState(null, '', location.pathname);
+    }
+  })();
+</script>
+{% endif %}
