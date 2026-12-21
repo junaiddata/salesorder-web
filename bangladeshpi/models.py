@@ -161,6 +161,7 @@ class BangladeshCommercialInvoice(models.Model):
     irc_number = models.CharField(max_length=40, blank=True)   # blank = the fixed default on the PDFs
     applicant_bin = models.CharField(max_length=40, blank=True)   # blank = the fixed default on the PDFs
     heading_code = models.CharField(max_length=20, blank=True)   # blank = the fixed default on the PDFs
+    use_e_labels = models.BooleanField(default=False)   # print E-BIN / E-TIN for the applicant
     our_delivery = models.CharField(max_length=60, blank=True)
     ref_our_ord_no = models.CharField(max_length=60, blank=True)
     to_order_of = models.TextField(blank=True)

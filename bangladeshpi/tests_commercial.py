@@ -114,6 +114,7 @@ class CommercialInvoiceTests(TestCase):
         self.assertIn('260318110056219', text)          # default IRC number
         self.assertIn('000514371-0510', text)           # applicant BIN default
         self.assertNotIn('000514371-0503', text)
+        self.assertNotIn('E-BIN', text)                 # plain labels unless ticked
         self.assertNotIn('Page 1/1', text)
         # order: CFR total, freight, FOB
         i1, i2, i3 = (text.index(k) for k in ('CFR CHATTOGRAM, BANGLADESH', 'FREIGHT CHARGES', 'FOB CHARGES'))
@@ -124,7 +125,7 @@ class CommercialInvoiceTests(TestCase):
     def test_edited_invoice_number_and_bank_tin(self):
         self.client.get(self.url)
         self.client.post(self.url, {'invoice_date': '2026-11-20', 'invoice_no': 'INV/55',
-                                    'issuing_bank_tin': '555666777', 'irc_number': '999000111', 'pi_date': '2026-10-16', 'heading_code': '85161080'})
+                                    'issuing_bank_tin': '555666777', 'irc_number': '999000111', 'pi_date': '2026-10-16', 'heading_code': '85161080', 'use_e_labels': 'on'})
         self.client.post(self.url, {'action': 'refresh'})
         ci = BangladeshCommercialInvoice.objects.get()
         self.assertEqual((ci.invoice_no, ci.pi_ref_no), ('INV/55', 'BD/IMAA/2026/07A'))
@@ -132,6 +133,8 @@ class CommercialInvoiceTests(TestCase):
         self.assertIn('INV/55', text)
         self.assertIn('TIN NO.: 555666777', text)
         self.assertIn('999000111', text)
+        self.assertIn('E-BIN: 000514371-0510', text)
+        self.assertIn('E-TIN NO: 792633731293', text)
         self.assertIn('85161080 : ARISTON BRAND', text)    # typed heading code
         self.assertEqual(text.count('16.10.2026'), 2)      # edited PI date: both places, kept after refresh
         self.assertNotIn('260318110056219', text)

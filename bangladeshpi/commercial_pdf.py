@@ -208,6 +208,7 @@ def _items_table(ci):
 
 
 def _legal(ci):
+    e = 'E-' if ci.use_e_labels else ''     # applicant's E-BIN / E-TIN when ticked
     hs = _t(ci.hs_code or DEFAULT_HS_CODE)
     origin = _t((ci.country_of_origin or 'ITALY').upper())
     ref, d = _t(ci.pi_ref_no), _date(ci.pi_date)
@@ -217,7 +218,7 @@ def _legal(ci):
         _p('WE CERTIFY THAT THE QUALITY, QUANTITY, UNIT PRICE AND ALL OTHER TERMS, CONDITIONS AND SPECIFICATIONS OF '
            f'THE GOODS AS PER BENEFICIARY\'S PROFORMA INVOICE NO <b>{ref}</b> DATE <b>{d}</b>.', S_NOTE),
         _p('IMPORT UNDER CFR', S_NOTE),
-        _p(f'APPLICANTS\' BIN: <b>{_t(ci.applicant_bin) or APPLICANT_BIN}</b> &nbsp;&amp;&nbsp; TIN NO: <b>{APPLICANT_TIN}</b> &nbsp;AND&nbsp; '
+        _p(f'APPLICANTS\' {e}BIN: <b>{_t(ci.applicant_bin) or APPLICANT_BIN}</b> &nbsp;&amp;&nbsp; {e}TIN NO: <b>{APPLICANT_TIN}</b> &nbsp;AND&nbsp; '
            f'ISSUING BANK\'S BIN NO.: <b>{_t(ci.issuing_bank_bin) or ISSUING_BANK_BIN}</b>'
            + (f' &nbsp;&amp;&nbsp; TIN NO.: <b>{_t(ci.issuing_bank_tin)}</b>' if ci.issuing_bank_tin else ''), S_NOTE),
         _p(f'SHIPPING MARK: <b>{SHIPPING_MARK}</b> &nbsp;&nbsp;&nbsp;&nbsp; <b>FREIGHT PREPAID</b>', S_NOTE),
