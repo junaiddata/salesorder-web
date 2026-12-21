@@ -8,9 +8,12 @@ from django.db import transaction
 from django.http import HttpResponse
 from django.shortcuts import get_object_or_404, redirect, render
 
-from .commercial_pdf import DEFAULT_HS_CODE, build_commercial_invoice_pdf
+from .commercial_pdf import (
+    DEFAULT_GOODS_TEXT, DEFAULT_HS_CODE, DEFAULT_LEGAL_TEXT, DEFAULT_NOTIFY_TEXT, build_commercial_invoice_pdf,
+)
 from .models import (
-    BangladeshCommercialInvoice, BangladeshCommercialInvoiceLine, BangladeshPI, BangladeshPISeal,
+    BangladeshCommercialInvoice, BangladeshCommercialInvoiceLine, BangladeshCommercialText,
+    BangladeshPI, BangladeshPISeal,
 )
 from .packing_pdf import build_packing_list_pdf, packing_list_no
 from .permissions import can_use_seal
@@ -55,6 +58,28 @@ def _fill_from_pi(ci, pi):
     BangladeshCommercialInvoiceLine.objects.bulk_create(new)
 
 
+TEXT_DEFAULTS = {
+    'notify_text': DEFAULT_NOTIFY_TEXT, 'goods_text': DEFAULT_GOODS_TEXT, 'legal_text': DEFAULT_LEGAL_TEXT,
+}
+
+
+def _save_wording(ci, post):
+    """Put the typed wording on the invoice. A block that was changed also becomes the start text
+    for future invoices (invoices already made keep their own)."""
+    changed = {}
+    for field, default in TEXT_DEFAULTS.items():
+        if field not in post:
+            continue
+        value = post[field].replace('\r\n', '\n').strip()
+        if value == default:
+            value = ''           # untouched or cleared = built-in text
+        if value != getattr(ci, field):
+            setattr(ci, field, value)
+            changed[field] = value
+    if changed:
+        BangladeshCommercialText.objects.update_or_create(pk=1, defaults=changed)
+
+
 def _file_part(number):
     """A typed number made safe for a download file name."""
     return re.sub(r'[^A-Za-z0-9._-]+', '-', number or '')
@@ -81,6 +106,10 @@ def ci_edit(request, pk):
                 pi=pi, created_by=request.user,
                 add_signature=pi.add_signature, add_stamp=pi.add_stamp,
             )
+            saved = BangladeshCommercialText.objects.filter(pk=1).first()
+            if saved:
+                for field in TEXT_DEFAULTS:
+                    setattr(ci, field, getattr(saved, field))
             _fill_from_pi(ci, pi)
         messages.success(request, f'Commercial invoice created from {pi.ref_no}. Fill in the shipment details below.')
 
@@ -118,6 +147,7 @@ def ci_edit(request, pk):
             ci.add_signature = p.get('add_signature') == 'on'
             ci.add_stamp = p.get('add_stamp') == 'on'
         with transaction.atomic():
+            _save_wording(ci, p)
             ci.save()
             for line in ci.lines.all():
                 if line.kind != 'item':
@@ -131,7 +161,8 @@ def ci_edit(request, pk):
         return redirect('bangladeshpi:ci_edit', pk=pi.pk)
 
     return render(request, 'bangladeshpi/ci_form.html', {
-        'pi': pi, 'ci': ci, 'lines': [l for l in ci.lines.all() if l.kind == 'item'],
+        'pi': pi, 'ci': ci,
+        'wording': {f: getattr(ci, f) or d for f, d in TEXT_DEFAULTS.items()}, 'lines': [l for l in ci.lines.all() if l.kind == 'item'],
         'can_seal': can_use_seal(request.user), 'seal': BangladeshPISeal.get_instance(),
         'pi_changed': (pi.ref_no != ci.pi_ref_no or pi.bank_freight_charges != ci.freight_charges
                        or pi.bank_items_total != ci.cfr_total),

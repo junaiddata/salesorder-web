@@ -7,6 +7,7 @@ re-uses the letterhead constants and the signature/stamp image helper from it.
 Design: clean and flat. No shaded backgrounds, no boxes and no divider lines; sections are
 separated by spacing and labelled with small navy bold captions. Only the items table has lines.
 """
+import re
 from io import BytesIO
 from xml.sax.saxutils import escape
 
@@ -128,7 +129,8 @@ def _header(ci):
 def _parties(ci):
     left_w, right_w = CONTENT_W * RIGHT_BLOCK_START, CONTENT_W * (1 - RIGHT_BLOCK_START)
     order = '<br/>'.join(_t(l) for l in (ci.to_order_of or '').splitlines() if l.strip()) or '&nbsp;'
-    notify = '<br/>'.join(_t(l) for l in NOTIFY_LINES)
+    values = text_values(ci)
+    notify = '<br/>'.join(_markup(l, values) for l in (ci.notify_text or DEFAULT_NOTIFY_TEXT).splitlines() if l.strip())
     return _flat([[_label('TO THE ORDER OF'), _label('NOTIFY')], [_p(order), _p(notify)]], [left_w, right_w])
 
 
@@ -152,16 +154,59 @@ def _terms(ci):
     return _flat(rows, [92, CONTENT_W - 92])
 
 
+# ---- editable wording: NOTIFY, description of goods and the merchandise/legal block ----
+# {tags} are filled in from the invoice when printing; **text** prints bold; one line = one paragraph.
+DEFAULT_NOTIFY_TEXT = '\n'.join(NOTIFY_LINES)
+
+DEFAULT_GOODS_TEXT = '\n'.join([
+    f'**DESCRIPTION OF GOODS &/OR SERVICES:** {GOODS_NAME} (HS CODE NO. {{hs_code}})',
+    'DESCRIPTION, QUALITY, QUANTITY, UNIT PRICE AND ALL OTHER TERMS, CONDITIONS AND SPECIFICATIONS OF THE '
+    "GOODS AS PER BENEFICIARY'S PROFORMA INVOICE NO **{pi_no}** DATED **{pi_date}**.",
+    f'ALL PRICE **{DELIVERY_TERMS}** (INCOTERM 2020)',
+])
+
+DEFAULT_LEGAL_TEXT = '\n'.join([
+    '**MERCHANDISE IS OF {origin} ORIGIN**',
+    'IRC NUMBER **{irc}**, H.S CODE NUMBER **{hs_code}**.',
+    'WE CERTIFY THAT THE QUALITY, QUANTITY, UNIT PRICE AND ALL OTHER TERMS, CONDITIONS AND SPECIFICATIONS OF '
+    "THE GOODS AS PER BENEFICIARY'S PROFORMA INVOICE NO **{pi_no}** DATE **{pi_date}**.",
+    'IMPORT UNDER CFR',
+    "APPLICANTS' {e}BIN: **{applicant_bin}**  &  {e}TIN NO: **{applicant_tin}**  AND  "
+    "ISSUING BANK'S BIN NO.: **{bank_bin}**{bank_tin}",
+    f'SHIPPING MARK: **{SHIPPING_MARK}**      **FREIGHT PREPAID**',
+])
+
+
+def text_values(ci):
+    """What each {tag} stands for on this invoice."""
+    return {
+        'pi_no': ci.pi_ref_no or '',
+        'pi_date': _date(ci.pi_date),
+        'hs_code': ci.hs_code or DEFAULT_HS_CODE,
+        'origin': (ci.country_of_origin or 'ITALY').upper(),
+        'irc': ci.irc_number or IRC_NUMBER,
+        'e': 'E-' if ci.use_e_labels else '',
+        'applicant_bin': ci.applicant_bin or APPLICANT_BIN,
+        'applicant_tin': APPLICANT_TIN,
+        'bank_bin': ci.issuing_bank_bin or ISSUING_BANK_BIN,
+        'bank_tin': f'  &  TIN NO.: **{ci.issuing_bank_tin}**' if ci.issuing_bank_tin else '',
+    }
+
+
+def _markup(line, values):
+    """One typed line -> safe ReportLab markup. Unknown {tags} are printed as typed."""
+    line = re.sub(r'\{(\w+)\}', lambda m: values.get(m.group(1), m.group(0)), line).replace('****', '')
+    line = re.sub(r'\*\*(.+?)\*\*', r'<b>\1</b>', _t(line))
+    return re.sub(r' {2,}', lambda m: ' ' + '&nbsp;' * (len(m.group(0)) - 1), line)
+
+
+def _paragraphs(text, ci):
+    values = text_values(ci)
+    return [_p(_markup(l, values), S_NOTE) for l in text.splitlines() if l.strip()]
+
+
 def _goods_statement(ci):
-    hs = _t(ci.hs_code or DEFAULT_HS_CODE)
-    ref, d = _t(ci.pi_ref_no), _date(ci.pi_date)
-    return [
-        _p(f'<b>DESCRIPTION OF GOODS &amp;/OR SERVICES:</b> '
-           f'{GOODS_NAME} (HS CODE NO. {hs})', S_NOTE),
-        _p('DESCRIPTION, QUALITY, QUANTITY, UNIT PRICE AND ALL OTHER TERMS, CONDITIONS AND SPECIFICATIONS OF THE '
-           f'GOODS AS PER BENEFICIARY\'S PROFORMA INVOICE NO <b>{ref}</b> DATED <b>{d}</b>.', S_NOTE),
-        _p(f'ALL PRICE <b>{DELIVERY_TERMS}</b> (INCOTERM 2020)', S_NOTE),
-    ]
+    return _paragraphs(ci.goods_text or DEFAULT_GOODS_TEXT, ci)
 
 
 def _items_table(ci):
@@ -208,21 +253,7 @@ def _items_table(ci):
 
 
 def _legal(ci):
-    e = 'E-' if ci.use_e_labels else ''     # applicant's E-BIN / E-TIN when ticked
-    hs = _t(ci.hs_code or DEFAULT_HS_CODE)
-    origin = _t((ci.country_of_origin or 'ITALY').upper())
-    ref, d = _t(ci.pi_ref_no), _date(ci.pi_date)
-    return [
-        _p(f'<b>MERCHANDISE IS OF {origin} ORIGIN</b>', S_NOTE),
-        _p(f'IRC NUMBER <b>{_t(ci.irc_number) or IRC_NUMBER}</b>, H.S CODE NUMBER <b>{hs}</b>.', S_NOTE),
-        _p('WE CERTIFY THAT THE QUALITY, QUANTITY, UNIT PRICE AND ALL OTHER TERMS, CONDITIONS AND SPECIFICATIONS OF '
-           f'THE GOODS AS PER BENEFICIARY\'S PROFORMA INVOICE NO <b>{ref}</b> DATE <b>{d}</b>.', S_NOTE),
-        _p('IMPORT UNDER CFR', S_NOTE),
-        _p(f'APPLICANTS\' {e}BIN: <b>{_t(ci.applicant_bin) or APPLICANT_BIN}</b> &nbsp;&amp;&nbsp; {e}TIN NO: <b>{APPLICANT_TIN}</b> &nbsp;AND&nbsp; '
-           f'ISSUING BANK\'S BIN NO.: <b>{_t(ci.issuing_bank_bin) or ISSUING_BANK_BIN}</b>'
-           + (f' &nbsp;&amp;&nbsp; TIN NO.: <b>{_t(ci.issuing_bank_tin)}</b>' if ci.issuing_bank_tin else ''), S_NOTE),
-        _p(f'SHIPPING MARK: <b>{SHIPPING_MARK}</b> &nbsp;&nbsp;&nbsp;&nbsp; <b>FREIGHT PREPAID</b>', S_NOTE),
-    ]
+    return _paragraphs(ci.legal_text or DEFAULT_LEGAL_TEXT, ci)
 
 
 def _closing(ci, with_seals):

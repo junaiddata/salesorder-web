@@ -59,7 +59,8 @@
             <div class="grid-2 mt-3">
                 <div class="field-x"><label class="label-x">To the order of <small class="u-muted">(one line per row of the address)</small></label>
                     <textarea name="to_order_of" rows="5" class="input-x">{{ ci.to_order_of }}</textarea></div>
-                <div class="fixed-box"><b>Notify (fixed)</b><br>M/S.IMAA CORPORATION<br>316, CHOWDHURY MACHINERY MARKET,<br>JUBILEE ROAD, ENAYET BAZAR,<br>CHITTAGONG, BANGLADESH.</div>
+                <div class="field-x"><label class="label-x">Notify <small class="u-muted">(one line per row of the address)</small></label>
+                    <textarea name="notify_text" rows="5" class="input-x">{{ wording.notify_text }}</textarea></div>
             </div>
         </div></div>
 
@@ -143,6 +144,19 @@
                 <div class="d-flex justify-content-between"><span>FOB charges</span><b>{{ ci.fob_total|floatformat:2 }}</b></div>
                 {% endif %}
             </div>
+        </div></div>
+
+        <div class="card-x mb-3"><div class="card-x-body">
+            <h5 class="mb-1">Wording <small class="u-muted">(commercial invoice and packing list)</small></h5>
+            <p class="u-muted" style="font-size:.82rem">{% verbatim %}Words in curly brackets are filled in automatically:
+                {pi_no}, {pi_date}, {hs_code}, {origin}, {irc}, {e} (E- when ticked), {applicant_bin}, {applicant_tin},
+                {bank_bin}, {bank_tin} (empty when no bank TIN).{% endverbatim %}
+                Text between ** and ** prints bold. A changed text is also used for future invoices.
+                Empty a box and save to get the original text back.</p>
+            <div class="field-x"><label class="label-x">Description of goods</label>
+                <textarea name="goods_text" rows="7" class="input-x">{{ wording.goods_text }}</textarea></div>
+            <div class="field-x mt-3"><label class="label-x">Merchandise and certification</label>
+                <textarea name="legal_text" rows="11" class="input-x">{{ wording.legal_text }}</textarea></div>
         </div></div>
 
         <div class="card-x mb-3"><div class="card-x-body">

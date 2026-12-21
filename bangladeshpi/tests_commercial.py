@@ -233,3 +233,52 @@ class PackingListTests(TestCase):
         t2 = '\n'.join(p.get_text() for p in fitz.open(stream=r.content, filetype='pdf'))
         self.assertIn('COMMERCIAL INVOICE', t2)
         self.assertIn('9,180.00', t2)
+
+
+class EditableWordingTests(TestCase):
+    def setUp(self):
+        self.client.force_login(get_user_model().objects.create_user('staff2', password='x'))
+
+    def _invoice(self, suffix):
+        pi = BangladeshPI.objects.create(ref_suffix=suffix, country_of_origin='Italy')
+        BangladeshPIItem.objects.create(pi=pi, position=0, code='A1', description='HEATER',
+                                        qty=1, unit_price=10, bank_unit_price=5)
+        url = reverse('bangladeshpi:ci_edit', args=[pi.pk])
+        response = self.client.get(url)
+        return pi, url, response
+
+    def _text(self, pi, name):
+        r = self.client.get(reverse(f'bangladeshpi:{name}', args=[pi.pk]))
+        return '\n'.join(p.get_text() for p in fitz.open(stream=r.content, filetype='pdf'))
+
+    def test_defaults_shown_edited_and_carried_forward(self):
+        old_pi, old_url, _ = self._invoice('01')
+        pi, url, response = self._invoice('02')
+        html = response.content.decode()
+        for needle in ('M/S.IMAA CORPORATION', 'DESCRIPTION OF GOODS', '{pi_no}', '{applicant_bin}'):
+            self.assertIn(needle, html)
+        shown = response.context['wording']
+        # saving the shown text unchanged stores nothing
+        self.client.post(url, {'invoice_date': '2026-12-21', **shown})
+        ci = BangladeshCommercialInvoice.objects.get(pi=pi)
+        self.assertEqual((ci.notify_text, ci.goods_text, ci.legal_text), ('', '', ''))
+
+        self.client.post(url, {'invoice_date': '2026-12-21', 'notify_text': 'NEW NOTIFY CO\r\nDHAKA',
+                               'goods_text': shown['goods_text'] + '\r\nEXTRA <GOODS> {pi_no}',
+                               'legal_text': 'CUSTOM **BIN {applicant_bin}** {typo}'})
+        for name in ('ci_pdf', 'pl_pdf'):
+            text = self._text(pi, name)
+            for needle in ('NEW NOTIFY CO', 'EXTRA <GOODS> BD/IMAA/2026/02', 'CUSTOM BIN 000514371-0510 {typo}'):
+                self.assertIn(needle, text, (name, needle))
+            self.assertNotIn('M/S.IMAA', text)
+
+        new_pi, new_url, _ = self._invoice('03')
+        self.assertIn('NEW NOTIFY CO', self._text(new_pi, 'ci_pdf'))        # future invoice
+        self.assertIn('EXTRA <GOODS> BD/IMAA/2026/03', self._text(new_pi, 'ci_pdf'))
+        self.assertIn('M/S.IMAA', self._text(old_pi, 'ci_pdf'))             # earlier invoice unchanged
+
+        # emptying a box brings the original back, also for later invoices
+        self.client.post(new_url, {'invoice_date': '2026-12-21', 'notify_text': ''})
+        self.assertIn('M/S.IMAA', self._text(new_pi, 'ci_pdf'))
+        last_pi = self._invoice('04')[0]
+        self.assertIn('M/S.IMAA', self._text(last_pi, 'ci_pdf'))

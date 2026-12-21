@@ -162,6 +162,10 @@ class BangladeshCommercialInvoice(models.Model):
     applicant_bin = models.CharField(max_length=40, blank=True)   # blank = the fixed default on the PDFs
     heading_code = models.CharField(max_length=20, blank=True)   # blank = the fixed default on the PDFs
     use_e_labels = models.BooleanField(default=False)   # print E-BIN / E-TIN for the applicant
+    # edited wording; blank = the built-in text in commercial_pdf.py
+    notify_text = models.TextField(blank=True)
+    goods_text = models.TextField(blank=True)
+    legal_text = models.TextField(blank=True)
     our_delivery = models.CharField(max_length=60, blank=True)
     ref_our_ord_no = models.CharField(max_length=60, blank=True)
     to_order_of = models.TextField(blank=True)
@@ -211,3 +215,11 @@ class BangladeshCommercialInvoiceLine(models.Model):
     @property
     def amount(self):
         return (self.qty or Decimal('0')) * (self.unit_price or Decimal('0'))
+
+
+class BangladeshCommercialText(models.Model):
+    """The last edited wording (single row). New invoices start with a copy of it."""
+    notify_text = models.TextField(blank=True)
+    goods_text = models.TextField(blank=True)
+    legal_text = models.TextField(blank=True)
+    updated_at = models.DateTimeField(auto_now=True)
