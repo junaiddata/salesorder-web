@@ -53,6 +53,13 @@
     .option-label:hover { background: var(--bg); }
     .option-label input[type="checkbox"] { margin-right: 8px; accent-color: var(--primary); }
     .option-label.hidden { display: none; }
+    /* Override the generic .field label / .field input rules so the tick box sits left of the text */
+    .field label.option-label { display: flex; align-items: center; gap: 8px; margin: 0; }
+    .field label.option-label input[type="checkbox"] { width: auto; margin: 0; padding: 0; flex: 0 0 auto; }
+    .field label.option-label.hidden { display: none; }
+    .select-actions { display: flex; justify-content: space-between; margin-top: 6px; }
+    .select-actions button { background: none; border: none; padding: 2px 0; cursor: pointer; font-family: inherit; font-size: 0.75rem; font-weight: 600; color: var(--primary); }
+    .select-actions button:hover { text-decoration: underline; }
     .search-box-container { padding: 6px 8px; border-bottom: 1px solid var(--border); background: var(--surface); position: sticky; top: 0; z-index: 10; }
     .search-box { width: 100%; padding: 6px 10px; border: 1px solid var(--border); border-radius: var(--radius); font-size: 0.75rem; font-family: inherit; background: var(--bg); }
     .search-box:focus { outline: none; border-color: var(--primary); }
@@ -137,6 +144,10 @@
               <div class="options-container" id="firm-options">
                 <div class="search-box-container">
                   <input type="text" id="firm-search" class="search-box" placeholder="Search firms…" autocomplete="off">
+                  <div class="select-actions">
+                    <button type="button" data-select-all="firm">Select All</button>
+                    <button type="button" data-clear-all="firm">Clear All</button>
+                  </div>
                 </div>
                 <div class="options-list" id="firm-options-list">
                   {% for f in firms %}
@@ -158,6 +169,10 @@
               <div class="options-container" id="exclude-firm-options">
                 <div class="search-box-container">
                   <input type="text" id="exclude-firm-search" class="search-box" placeholder="Search firms to exclude…" autocomplete="off">
+                  <div class="select-actions">
+                    <button type="button" data-select-all="exclude-firm">Select All</button>
+                    <button type="button" data-clear-all="exclude-firm">Clear All</button>
+                  </div>
                 </div>
                 <div class="options-list" id="exclude-firm-options-list">
                   {% for f in firms %}
@@ -393,6 +408,22 @@
       }
       qsa('#firm-options-list input[type="checkbox"]').forEach(function(b) { b.addEventListener('change', refreshLabels); });
       refreshLabels();
+
+      /* Select All ticks only the firms matching the search; Clear All unticks every firm */
+      function setChecks(prefix, checked, visibleOnly) {
+        qsa('#' + prefix + '-options-list .option-label').forEach(function(l) {
+          if (visibleOnly && l.classList.contains('hidden')) return;
+          l.querySelector('input[type="checkbox"]').checked = checked;
+        });
+        refreshLabels();
+        refreshExcludeFirmLabel();
+      }
+      qsa('[data-select-all]').forEach(function(b) {
+        b.addEventListener('click', function() { setChecks(this.getAttribute('data-select-all'), true, true); });
+      });
+      qsa('[data-clear-all]').forEach(function(b) {
+        b.addEventListener('click', function() { setChecks(this.getAttribute('data-clear-all'), false, false); });
+      });
 
       qs('#clear-filters').addEventListener('click', function() {
         window.location.href = '{% url "historical_sales_item_analysis" %}';
