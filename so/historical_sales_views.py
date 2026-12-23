@@ -1634,8 +1634,8 @@ def export_historical_item_analysis_pdf(request):
         if is_admin:
             totals_row.append(Paragraph(f"{totals.get('total_gp', 0):,.2f}", wrap_style))
             totals_row.append(Paragraph(f"{totals.get('total_gp_percent', 0):.2f}%", wrap_style))
-        totals_row.append(Paragraph('-', wrap_style))
-        totals_row.append(Paragraph('-', wrap_style))
+        totals_row.append(Paragraph(f"{totals.get('total_quantity', 0):,.0f}", wrap_style))
+        totals_row.append(Paragraph(f"{totals.get('total_avg_rate', 0):,.2f}", wrap_style))
     table_data.append(totals_row)
 
     col_widths = [0.7 * inch, 1.8 * inch]
