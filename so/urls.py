@@ -196,6 +196,7 @@ urlpatterns += [
     # Detailed Purchase Analysis (open + closed POs, with warehouse) - separate from sappurchaseorders/
     path('detailed-purchase-analysis/sync-receive/', detailed_purchase_analysis_views.detailed_purchase_analysis_receive, name='detailed_purchase_analysis_receive'),
     path('detailed-purchase-analysis/', detailed_purchase_analysis_views.detailed_purchase_analysis_list, name='detailed_purchase_analysis_list'),
+    path('detailed-purchase-analysis/export-pdf/', detailed_purchase_analysis_views.detailed_purchase_analysis_export_pdf, name='detailed_purchase_analysis_export_pdf'),
     path('detailed-purchase-analysis/monthly-cost/', detailed_purchase_cost_views.detailed_purchase_monthly_cost, name='detailed_purchase_monthly_cost'),
     path('detailed-purchase-analysis/monthly-cost/import-local/', purchase_import_local_views.import_local_report, name='purchase_import_local'),
     path('detailed-purchase-analysis/monthly-cost/import-local/settings/', purchase_import_local_views.import_settings, name='purchase_import_settings'),

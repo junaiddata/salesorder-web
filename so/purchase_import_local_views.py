@@ -19,21 +19,12 @@ from django.shortcuts import redirect, render
 from django.urls import reverse
 from django.utils.http import urlencode
 
-from .detailed_purchase_analysis_views import DEFAULT_YEAR, FIRST_YEAR, NO_BRAND_LABEL, _with_brand
-from .models import (
-    DetailedPurchaseCancelledPO, DetailedPurchaseOrder, DetailedPurchaseOrderItem,
-    ImportBrandSupplier, Items,
-)
+from .detailed_purchase_analysis_views import DEFAULT_YEAR, FIRST_YEAR, NO_BRAND_LABEL, _with_brand, live_lines, live_orders
+from .models import ImportBrandSupplier, Items
 from .purchase_import_local_export import pdf_response, xlsx_response
 from .sap_purchaseorder_views import _user_can_see_price
 
 ZERO = Decimal('0')
-
-
-def _purchase_lines():
-    """All PO lines except those of cancelled orders."""
-    return DetailedPurchaseOrderItem.objects.exclude(
-        purchaseorder__po_number__in=DetailedPurchaseCancelledPO.objects.values('po_number'))
 
 
 def _new_row(**extra):
@@ -100,7 +91,7 @@ def import_local_report(request):
     if not show_price:
         return render(request, 'detailed_purchase_analysis/import_local.html', context)
 
-    lines = _purchase_lines().filter(purchaseorder__posting_date__year=selected_year)
+    lines = live_lines().filter(purchaseorder__posting_date__year=selected_year)
     if status in ('O', 'C'):
         lines = lines.filter(purchaseorder__status=status)
     if warehouse:
@@ -126,13 +117,13 @@ def import_local_report(request):
     context.update({
         'querystring': params.urlencode(),
         'years': sorted(
-            {d.year for d in DetailedPurchaseOrder.objects.exclude(posting_date__isnull=True).dates('posting_date', 'year')}
+            {d.year for d in live_orders().exclude(posting_date__isnull=True).dates('posting_date', 'year')}
             | set(range(FIRST_YEAR, DEFAULT_YEAR + 1)),
             reverse=True,
         ),
-        'warehouses': [w for w in DetailedPurchaseOrderItem.objects.values_list(
+        'warehouses': [w for w in live_lines().values_list(
             'warehouse_code', flat=True).distinct().order_by('warehouse_code') if w],
-        'purchasers': [p for p in DetailedPurchaseOrder.objects.filter(posting_date__year=selected_year)
+        'purchasers': [p for p in live_orders().filter(posting_date__year=selected_year)
                        .values_list('salesman_name', flat=True).distinct().order_by('salesman_name') if p],
     })
     return render(request, 'detailed_purchase_analysis/import_local.html', context)
@@ -142,7 +133,7 @@ def _suppliers_of_brand(brand):
     """Suppliers this brand was bought from, plus any already saved for it."""
     codes = Items.objects.filter(item_firm=brand).values('item_code')
     bought = (
-        _purchase_lines().filter(item_no__in=codes)
+        live_lines().filter(item_no__in=codes)
         .values('purchaseorder__supplier_code')
         .annotate(name=Max('purchaseorder__supplier_name'),
                   orders=Count('purchaseorder_id', distinct=True))
@@ -191,7 +182,7 @@ def import_settings(request):
     saved = {}
     for pair in ImportBrandSupplier.objects.all():
         saved.setdefault(pair.brand, []).append(pair.supplier_name or pair.supplier_code)
-    purchased = DetailedPurchaseOrderItem.objects.values('item_no')
+    purchased = live_lines().values('item_no')
     brands = set(Items.objects.filter(item_code__in=purchased).values_list('item_firm', flat=True))
 
     try:

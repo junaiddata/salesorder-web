@@ -78,6 +78,8 @@
     .view-switch a:last-child { border-right: 0; }
     .view-switch a:hover { background: var(--bg); }
     .view-switch a.active { background: var(--primary); color: #fff; }
+    .pdf-btn { float: right; }
+    .pdf-note { float: right; font-size: 0.8rem; color: var(--text-secondary); padding-top: 8px; }
     .section-title { font-size: 1.05rem; font-weight: 700; margin: 4px 0 10px; }
     .bw-card { background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius); box-shadow: var(--shadow); overflow: hidden; margin-bottom: 22px; }
     .bw-scroll { overflow-x: auto; }
@@ -247,6 +249,13 @@
       <a href="?{{ querystring_noview }}" class="{% if view_mode == 'brand' %}active{% endif %}">Brand comparison</a>
       <a href="?{{ querystring_noview }}{% if querystring_noview %}&{% endif %}view=lines" class="{% if view_mode == 'lines' %}active{% endif %}">All line items</a>
     </div>
+    {% if view_mode == 'lines' or filters.brand_filter %}
+      {% if line_count > pdf_max_lines %}
+      <span class="pdf-note">PDF export is limited to {{ pdf_max_lines|intcomma }} lines. Narrow the filters to export.</span>
+      {% else %}
+      <a class="btn btn-secondary pdf-btn" href="{% url 'detailed_purchase_analysis_export_pdf' %}?{{ querystring }}">Export PDF</a>
+      {% endif %}
+    {% endif %}
 
     {% if view_mode == 'brand' %}
       {% if not filters.brand_filter %}

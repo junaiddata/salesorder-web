@@ -16,12 +16,13 @@ from collections import defaultdict
 from django.db.models import Q, Sum, Max, Count, Value, DecimalField, OuterRef, Subquery
 from django.db.models import CharField
 from django.db.models.functions import Coalesce
-from django.http import JsonResponse
+from django.http import HttpResponse, JsonResponse
 from django.shortcuts import render, get_object_or_404
 from django.views.decorators.csrf import csrf_exempt
 from django.views.decorators.http import require_POST
 
-from .models import DetailedPurchaseOrder, DetailedPurchaseOrderItem, Items
+from .models import DetailedPurchaseCancelledPO, DetailedPurchaseOrder, DetailedPurchaseOrderItem, Items
+from .detailed_purchase_analysis_pdf import build_brand_pdf, build_lines_pdf
 from .detailed_purchase_analysis_services import save_detailed_purchaseorders
 from .sap_purchaseorder_views import _user_can_see_price
 
@@ -33,11 +34,27 @@ _ZERO = Value(0, output_field=DecimalField())
 DEFAULT_YEAR = 2026
 # Earliest year always offered in the Year dropdown
 FIRST_YEAR = 2024
+# Most PO lines one PDF export may hold (larger ones are slow and can time out)
+PDF_MAX_LINES = 3000
 
 
 # Pseudo-brand for PO lines whose item is missing from the Item Master (or has no firm)
 NO_BRAND = '__none__'
 NO_BRAND_LABEL = 'No Brand (not in Item Master)'
+
+
+def _cancelled_numbers():
+    return DetailedPurchaseCancelledPO.objects.values('po_number')
+
+
+def live_orders():
+    """Open and closed POs. Cancelled ones (SAP reports them as Closed) are never shown."""
+    return DetailedPurchaseOrder.objects.exclude(po_number__in=_cancelled_numbers())
+
+
+def live_lines():
+    """PO lines of the orders in live_orders()."""
+    return DetailedPurchaseOrderItem.objects.exclude(purchaseorder__po_number__in=_cancelled_numbers())
 
 
 def _with_brand(qs):
@@ -176,10 +193,9 @@ def _brand_comparison(qs, brand_filter, show_price):
     return brand_summaries, rank_rows
 
 
-@login_required
-def detailed_purchase_analysis_list(request):
-    """Item-level list of open and closed purchase orders with filters."""
-    qs = _with_brand(DetailedPurchaseOrderItem.objects.select_related('purchaseorder'))
+def _filtered_items(request):
+    """PO lines matching the request's filters; shared by the list page and the PDF export."""
+    qs = _with_brand(live_lines().select_related('purchaseorder'))
     # Year filter: ?year=2026 (default DEFAULT_YEAR) or ?year=all
     year_param = request.GET.get('year', '').strip().lower()
     if year_param == 'all':
@@ -232,6 +248,26 @@ def detailed_purchase_analysis_list(request):
             Q(description__icontains=q)
         )
 
+    applied = {
+        'selected_year': selected_year, 'selected_months': selected_months,
+        'q': q, 'status': status, 'warehouse': warehouse, 'purchaser_filter': purchaser_filter,
+        'brand_filter': brand_filter, 'start': start, 'end': end,
+    }
+    return qs, applied
+
+
+def _order_lines(qs):
+    return qs.order_by('-purchaseorder__posting_date', '-purchaseorder__po_number', 'line_no')
+
+
+@login_required
+def detailed_purchase_analysis_list(request):
+    """Item-level list of open and closed purchase orders with filters."""
+    qs, applied = _filtered_items(request)
+    selected_year, selected_months = applied['selected_year'], applied['selected_months']
+    q, status, warehouse = applied['q'], applied['status'], applied['warehouse']
+    purchaser_filter, brand_filter = applied['purchaser_filter'], applied['brand_filter']
+
     totals = qs.aggregate(
         row_total=Coalesce(Sum('row_total'), _ZERO),
         pending=Coalesce(Sum('pending_amount'), _ZERO),
@@ -256,20 +292,20 @@ def detailed_purchase_analysis_list(request):
         rank_rows = list(page_obj.object_list)
         total_count = paginator.count
     else:
-        qs = qs.order_by('-purchaseorder__posting_date', '-purchaseorder__po_number', 'line_no')
+        qs = _order_lines(qs)
         paginator = Paginator(qs, page_size)
         page_obj = paginator.get_page(request.GET.get('page'))
         total_count = paginator.count
 
     warehouses = [
-        w for w in DetailedPurchaseOrderItem.objects.values_list('warehouse_code', flat=True).distinct().order_by('warehouse_code') if w
+        w for w in live_lines().values_list('warehouse_code', flat=True).distinct().order_by('warehouse_code') if w
     ]
     brands = list(
         Items.objects.exclude(item_firm__isnull=True).exclude(item_firm='')
         .values_list('item_firm', flat=True).distinct().order_by('item_firm')
     )
     years = sorted(
-        {d.year for d in DetailedPurchaseOrder.objects.exclude(posting_date__isnull=True).dates('posting_date', 'year')}
+        {d.year for d in live_orders().exclude(posting_date__isnull=True).dates('posting_date', 'year')}
         | set(range(FIRST_YEAR, DEFAULT_YEAR + 1)),
         reverse=True,
     )
@@ -279,7 +315,7 @@ def detailed_purchase_analysis_list(request):
     if selected_months:
         purchaser_scope['posting_date__month__in'] = selected_months
     purchasers = [
-        p for p in DetailedPurchaseOrder.objects.filter(**purchaser_scope).values_list('salesman_name', flat=True).distinct().order_by('salesman_name') if p
+        p for p in live_orders().filter(**purchaser_scope).values_list('salesman_name', flat=True).distinct().order_by('salesman_name') if p
     ]
     months = [(i, calendar.month_name[i]) for i in range(1, 13)]
 
@@ -292,6 +328,7 @@ def detailed_purchase_analysis_list(request):
     return render(request, 'detailed_purchase_analysis/list.html', {
         'page_obj': page_obj,
         'total_count': total_count,
+        'pdf_max_lines': PDF_MAX_LINES,
         'line_count': line_count,
         'view_mode': view_mode,
         'brand_summaries': brand_summaries,
@@ -319,9 +356,68 @@ def detailed_purchase_analysis_list(request):
     })
 
 
+def _filter_notes(applied):
+    """Lines describing the applied filters, printed at the top of the PDF."""
+    months = ', '.join(calendar.month_abbr[m] for m in applied['selected_months'])
+    parts = [f"Year: {applied['selected_year'] or 'All'}", f"Months: {months or 'All'}"]
+    if applied['status'] in ('O', 'C'):
+        parts.append(f"Status: {'Open' if applied['status'] == 'O' else 'Closed'}")
+    if applied['warehouse']:
+        parts.append(f"Warehouse: {applied['warehouse']}")
+    if applied['purchaser_filter']:
+        parts.append(f"Purchaser: {', '.join(applied['purchaser_filter'])}")
+    if applied['brand_filter']:
+        brands = [NO_BRAND_LABEL if b == NO_BRAND else b for b in applied['brand_filter']]
+        parts.append(f"Brand: {', '.join(brands)}")
+    if applied['start']:
+        parts.append(f"From: {applied['start']:%d.%m.%Y}")
+    if applied['end']:
+        parts.append(f"To: {applied['end']:%d.%m.%Y}")
+    if applied['q']:
+        parts.append(f"Search: {applied['q']}")
+    return [' | '.join(parts), f"Generated: {datetime.now():%d.%m.%Y %H:%M}"]
+
+
+@login_required
+def detailed_purchase_analysis_export_pdf(request):
+    """PDF of the current view with the same filters, covering all pages."""
+    qs, applied = _filtered_items(request)
+    lines_view = request.GET.get('view') == 'lines'
+    brand_filter = applied['brand_filter']
+    if not lines_view and not brand_filter:
+        return HttpResponse('Select at least one brand to export the brand comparison.',
+                            status=400, content_type='text/plain')
+    line_count = qs.count()
+    if line_count > PDF_MAX_LINES:
+        return HttpResponse(
+            f'{line_count} lines match, which is more than the PDF limit of {PDF_MAX_LINES}. '
+            'Please narrow the filters (year, month, brand...) and try again.',
+            status=400, content_type='text/plain')
+
+    show_price = _user_can_see_price(request)
+    totals = qs.aggregate(
+        row_total=Coalesce(Sum('row_total'), _ZERO),
+        pending=Coalesce(Sum('pending_amount'), _ZERO),
+    )
+    summary = f"Purchase Orders: {qs.values('purchaseorder_id').distinct().count()} | Items: {line_count}"
+    if show_price:
+        summary += f" | Row Total: {totals['row_total']:,.2f} | Pending: {totals['pending']:,.2f}"
+    notes = _filter_notes(applied) + [summary]
+
+    response = HttpResponse(content_type='application/pdf')
+    name = 'purchase_lines' if lines_view else 'purchase_brand_comparison'
+    response['Content-Disposition'] = f'attachment; filename="{name}_{date.today():%Y%m%d}.pdf"'
+    if lines_view:
+        build_lines_pdf(response, notes, _order_lines(qs), show_price)
+    else:
+        brand_summaries, rank_rows = _brand_comparison(qs, brand_filter, show_price)
+        build_brand_pdf(response, notes, brand_summaries, rank_rows, show_price)
+    return response
+
+
 @login_required
 def detailed_purchase_analysis_detail(request, po_number):
-    po = get_object_or_404(DetailedPurchaseOrder, po_number=po_number)
+    po = get_object_or_404(live_orders(), po_number=po_number)
     items = _with_brand(po.items.all()).order_by('line_no', 'id')
     pending_total = items.aggregate(t=Coalesce(Sum('pending_amount'), _ZERO))['t'] or Decimal('0.00')
     return render(request, 'detailed_purchase_analysis/detail.html', {

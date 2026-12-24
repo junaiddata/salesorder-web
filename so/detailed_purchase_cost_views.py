@@ -23,10 +23,10 @@ from django.http import HttpResponse
 from django.shortcuts import render
 
 from .detailed_purchase_analysis_views import (
-    DEFAULT_YEAR, FIRST_YEAR, NO_BRAND, NO_BRAND_LABEL, _with_brand,
+    DEFAULT_YEAR, FIRST_YEAR, NO_BRAND, NO_BRAND_LABEL, _with_brand, live_lines, live_orders,
 )
 from .detailed_purchase_cost_export import PDF_ROW_LIMIT, pdf_response, xlsx_response
-from .models import DetailedPurchaseOrder, DetailedPurchaseOrderItem, Items
+from .models import Items
 from .sap_purchaseorder_views import _user_can_see_price
 
 
@@ -56,19 +56,19 @@ def detailed_purchase_monthly_cost(request):
     page_size = max(10, min(page_size, 200))
 
     years = sorted(
-        {d.year for d in DetailedPurchaseOrder.objects.exclude(posting_date__isnull=True).dates('posting_date', 'year')}
+        {d.year for d in live_orders().exclude(posting_date__isnull=True).dates('posting_date', 'year')}
         | set(range(FIRST_YEAR, DEFAULT_YEAR + 1)),
         reverse=True,
     )
     warehouses = [
-        w for w in DetailedPurchaseOrderItem.objects.values_list('warehouse_code', flat=True).distinct().order_by('warehouse_code') if w
+        w for w in live_lines().values_list('warehouse_code', flat=True).distinct().order_by('warehouse_code') if w
     ]
     brands = list(
         Items.objects.exclude(item_firm__isnull=True).exclude(item_firm='')
         .values_list('item_firm', flat=True).distinct().order_by('item_firm')
     )
     purchasers = [
-        p for p in DetailedPurchaseOrder.objects.filter(posting_date__year=selected_year)
+        p for p in live_orders().filter(posting_date__year=selected_year)
         .values_list('salesman_name', flat=True).distinct().order_by('salesman_name') if p
     ]
 
@@ -92,7 +92,7 @@ def detailed_purchase_monthly_cost(request):
         # Prices are admin-only on the existing pages; same rule here.
         return render(request, 'detailed_purchase_analysis/monthly_cost.html', context)
 
-    qs = _with_brand(DetailedPurchaseOrderItem.objects.select_related('purchaseorder')).filter(
+    qs = _with_brand(live_lines().select_related('purchaseorder')).filter(
         purchaseorder__posting_date__year=selected_year,
         quantity__gt=0,
         price__gt=0,
