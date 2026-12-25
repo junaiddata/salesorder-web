@@ -5,7 +5,11 @@ from django.contrib import admin
 from .models import Quotation, QuotationLog
 
 
-admin.site.register(Items)
+# admin.site.register(Items)
+@admin.register(Items)
+class ItemsAdmin(admin.ModelAdmin):
+    list_display = ('item_code', 'item_description', 'item_firm')
+    search_fields = ('item_code', 'item_description', 'item_firm')
 admin.site.register(OrderItem)
 admin.site.register(Salesman)
 admin.site.register(CustomerPrice)
