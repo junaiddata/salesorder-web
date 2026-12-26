@@ -123,7 +123,7 @@
             <label class="supplier" data-name="{{ s.name|lower }} {{ s.code|lower }}">
               <input type="checkbox" name="supplier" value="{{ s.code }}" {% if s.checked %}checked{% endif %}>
               <span class="name">{{ s.name|default:s.code }}</span>
-              <span class="meta">{{ s.code }} &middot; {{ s.orders }} order{{ s.orders|pluralize }}</span>
+              <span class="meta">{{ s.code }} &middot; {{ s.orders }} invoice{{ s.orders|pluralize }}</span>
             </label>
             {% endfor %}
             <p class="empty" id="supplier-empty" hidden>No supplier matches your search.</p>

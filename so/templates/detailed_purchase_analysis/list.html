@@ -111,7 +111,7 @@
     <header class="header">
       <div>
         <h1>Detailed Purchase Analysis</h1>
-        <p>Open and closed purchase orders, item level, with warehouse{% if selected_months %} &middot; {{ selected_month_label }}{% endif %}{% if selected_year %} &middot; {{ selected_year }}{% else %} &middot; All years{% endif %}</p>
+        <p>Open and closed A/P invoices and credit memos (CN-, negative), item level, with warehouse{% if selected_months %} &middot; {{ selected_month_label }}{% endif %}{% if selected_year %} &middot; {{ selected_year }}{% else %} &middot; All years{% endif %}</p>
       </div>
       <a class="btn btn-secondary" href="{% url 'home' %}">Home</a>
     </header>
@@ -121,7 +121,7 @@
         {% if view_mode == 'lines' %}<input type="hidden" name="view" value="lines">{% endif %}
         <div class="field">
           <label>Search</label>
-          <input class="input" type="text" name="q" value="{{ filters.q }}" placeholder="PO No, Supplier, Item, LPO...">
+          <input class="input" type="text" name="q" value="{{ filters.q }}" placeholder="Invoice No, Supplier, Item, LPO...">
         </div>
         <div class="field">
           <label>Year</label>
@@ -236,11 +236,10 @@
         </div>
       </form>
       <div class="stats-bar">
-        <div class="stat-item"><span class="stat-label">Purchase Orders:</span><span class="stat-value">{{ po_count }}</span></div>
+        <div class="stat-item"><span class="stat-label">Invoices:</span><span class="stat-value">{{ po_count }}</span></div>
         <div class="stat-item"><span class="stat-label">Items:</span><span class="stat-value">{{ line_count }}</span></div>
         {% if show_price %}
         <div class="stat-item"><span class="stat-label">Row Total:</span><span class="stat-value">{{ totals.row_total|floatformat:2 }}</span></div>
-        <div class="stat-item"><span class="stat-label">Pending:</span><span class="stat-value">{{ totals.pending|floatformat:2 }}</span></div>
         {% endif %}
       </div>
     </div>
@@ -262,7 +261,7 @@
       <div class="bw-card">
         <div class="empty-state" style="padding:48px 20px;">
           <p>Select one or more brands and click Apply to compare them side by side.</p>
-          <p style="margin-top:6px;font-size:0.85rem;">Or switch to <strong>All line items</strong> to see every PO line.</p>
+          <p style="margin-top:6px;font-size:0.85rem;">Or switch to <strong>All line items</strong> to see every invoice line.</p>
         </div>
       </div>
       {% else %}
@@ -277,15 +276,13 @@
               </tr>
             </thead>
             <tbody>
-              <tr><td class="col-brand">Purchase Orders</td>{% for b in brand_summaries %}<td>{{ b.po_count|intcomma }}</td>{% endfor %}</tr>
-              <tr><td class="col-brand">Open POs</td>{% for b in brand_summaries %}<td>{{ b.open_po|intcomma }}</td>{% endfor %}</tr>
-              <tr><td class="col-brand">Closed POs</td>{% for b in brand_summaries %}<td>{{ b.closed_po|intcomma }}</td>{% endfor %}</tr>
+              <tr><td class="col-brand">Invoices</td>{% for b in brand_summaries %}<td>{{ b.po_count|intcomma }}</td>{% endfor %}</tr>
+              <tr><td class="col-brand">Open Invoices</td>{% for b in brand_summaries %}<td>{{ b.open_po|intcomma }}</td>{% endfor %}</tr>
+              <tr><td class="col-brand">Closed Invoices</td>{% for b in brand_summaries %}<td>{{ b.closed_po|intcomma }}</td>{% endfor %}</tr>
               <tr><td class="col-brand">Items</td>{% for b in brand_summaries %}<td>{{ b.item_count|intcomma }}</td>{% endfor %}</tr>
               <tr><td class="col-brand">Quantity</td>{% for b in brand_summaries %}<td>{{ b.qty|floatformat:"-2"|intcomma }}</td>{% endfor %}</tr>
-              <tr><td class="col-brand">Open Quantity</td>{% for b in brand_summaries %}<td>{{ b.open_qty|floatformat:"-2"|intcomma }}</td>{% endfor %}</tr>
               {% if show_price %}
               <tr><td class="col-brand">Total Value</td>{% for b in brand_summaries %}<td>{{ b.value|floatformat:2|intcomma }}</td>{% endfor %}</tr>
-              <tr><td class="col-brand">Pending Value</td>{% for b in brand_summaries %}<td>{{ b.pending|floatformat:2|intcomma }}</td>{% endfor %}</tr>
               <tr><td class="col-brand">Average Rate</td>{% for b in brand_summaries %}<td>{{ b.avg_rate|floatformat:2|intcomma }}</td>{% endfor %}</tr>
               <tr><td class="col-brand">Share of Selected</td>{% for b in brand_summaries %}<td>{{ b.share|floatformat:1 }}%</td>{% endfor %}</tr>
               {% endif %}
@@ -303,7 +300,7 @@
               <tr>
                 <th class="col-brand" rowspan="2">#</th>
                 {% for b in brand_summaries %}
-                <th colspan="{% if show_price %}7{% else %}4{% endif %}" class="brand-group">{{ b.brand }}</th>
+                <th colspan="{% if show_price %}5{% else %}3{% endif %}" class="brand-group">{{ b.brand }}</th>
                 {% endfor %}
               </tr>
               <tr>
@@ -311,8 +308,7 @@
                 <th class="col-item brand-start">Item</th>
                 <th class="col-docs">Doc No</th>
                 <th>Qty</th>
-                <th>Open Qty</th>
-                {% if show_price %}<th class="col-cost">Current Cost</th><th>Value</th><th>Pending</th>{% endif %}
+                {% if show_price %}<th class="col-cost">Current Cost</th><th>Value</th>{% endif %}
                 {% endfor %}
               </tr>
             </thead>
@@ -325,12 +321,11 @@
                 <td class="col-item brand-start"><strong>{{ c.item_code }}</strong><span class="item-desc" title="{{ c.description }}">{{ c.description }}</span></td>
                 <td class="col-docs" title="{{ c.doc_all }}">{% for d in c.doc_list %}<a class="po-link" href="{% url 'detailed_purchase_analysis_detail' d %}">{{ d }}</a>{% if not forloop.last %}<br>{% endif %}{% endfor %}{% if c.doc_more %}<br><span class="zero">+{{ c.doc_more }} more</span>{% endif %}</td>
                 <td>{{ c.qty|floatformat:"-2"|intcomma }}</td>
-                <td>{{ c.open_qty|floatformat:"-2"|intcomma }}</td>
-                {% if show_price %}<td class="col-cost">{% if c.current_cost is not None %}{{ c.current_cost|floatformat:2|intcomma }}{% else %}&ndash;{% endif %}</td><td>{{ c.value|floatformat:2|intcomma }}</td><td>{{ c.pending|floatformat:2|intcomma }}</td>{% endif %}
+                {% if show_price %}<td class="col-cost">{% if c.current_cost is not None %}{{ c.current_cost|floatformat:2|intcomma }}{% else %}&ndash;{% endif %}</td><td>{{ c.value|floatformat:2|intcomma }}</td>{% endif %}
                 {% else %}
                 <td class="col-item brand-start zero">&ndash;</td>
-                <td class="zero">&ndash;</td><td class="zero">&ndash;</td><td class="zero">&ndash;</td>
-                {% if show_price %}<td class="zero col-cost">&ndash;</td><td class="zero">&ndash;</td><td class="zero">&ndash;</td>{% endif %}
+                <td class="zero">&ndash;</td><td class="zero">&ndash;</td>
+                {% if show_price %}<td class="zero col-cost">&ndash;</td><td class="zero">&ndash;</td>{% endif %}
                 {% endif %}
                 {% endfor %}
               </tr>
@@ -346,7 +341,7 @@
         </div>
         {% endif %}
         {% else %}
-        <div class="empty-state" style="padding:40px 20px;">No purchase orders found for the selected brands and filters.</div>
+        <div class="empty-state" style="padding:40px 20px;">No invoices found for the selected brands and filters.</div>
         {% endif %}
       </div>
       {% endif %}
@@ -358,8 +353,8 @@
             <tr>
               <th>Doc No</th><th>Status</th><th>Date</th><th>Supplier Code</th><th>Supplier Name</th>
               <th>Item No</th><th>Description</th><th>Brand</th><th>Whs</th>
-              <th style="text-align:right">Qty</th><th style="text-align:right">Open Qty</th>
-              {% if show_price %}<th style="text-align:right">Price</th><th style="text-align:right">Pending</th><th style="text-align:right">Row Total</th>{% endif %}
+              <th style="text-align:right">Qty</th>
+              {% if show_price %}<th style="text-align:right">Price</th><th style="text-align:right">Row Total</th>{% endif %}
             </tr>
           </thead>
           <tbody>
@@ -375,15 +370,13 @@
               <td class="nowrap">{{ item.brand|default:"—" }}</td>
               <td>{% if item.warehouse_code %}<span class="badge badge-wh">{{ item.warehouse_code }}</span>{% else %}—{% endif %}</td>
               <td class="num">{{ item.quantity|floatformat:0 }}</td>
-              <td class="num">{{ item.remaining_open_quantity|default_if_none:"0"|floatformat:0 }}</td>
               {% if show_price %}
               <td class="num">{{ item.price|floatformat:2 }}</td>
-              <td class="num">{{ item.pending_amount|default_if_none:"0"|floatformat:2 }}</td>
               <td class="num">{{ item.row_total|default_if_none:"0"|floatformat:2 }}</td>
               {% endif %}
             </tr>
             {% empty %}
-            <tr><td colspan="{% if show_price %}14{% else %}11{% endif %}" class="empty-state">No purchase order items found</td></tr>
+            <tr><td colspan="{% if show_price %}12{% else %}10{% endif %}" class="empty-state">No invoice items found</td></tr>
             {% endfor %}
           </tbody>
         </table>

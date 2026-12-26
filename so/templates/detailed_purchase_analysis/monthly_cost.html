@@ -132,7 +132,7 @@
     <header class="header">
       <div>
         <h1>Monthly Purchase Cost</h1>
-        <p>Average price paid on purchase orders, per item, month by month &middot; {{ selected_year }}</p>
+        <p>Average price paid on A/P invoices, per item, month by month &middot; {{ selected_year }}</p>
       </div>
       <div class="header-actions">
         <a class="btn btn-secondary" href="{% url 'detailed_purchase_analysis_list' %}">Detailed Purchase Analysis</a>
@@ -155,7 +155,7 @@
       <form class="filters-grid" method="get">
         <div class="field">
           <label>Search</label>
-          <input class="input" type="text" name="q" value="{{ filters.q }}" placeholder="Item, Supplier, PO No...">
+          <input class="input" type="text" name="q" value="{{ filters.q }}" placeholder="Item, Supplier, Invoice No...">
         </div>
         <div class="field">
           <label>Year</label>
@@ -268,7 +268,7 @@
                   <div class="po-detail" hidden>
                     <p class="po-sum">Last price {{ c.last|floatformat:2|intcomma }} &middot; Average {{ c.avg|floatformat:2|intcomma }} &middot; Min {{ c.min|floatformat:2 }} &middot; Max {{ c.max|floatformat:2 }} &middot; {{ c.changes }} price change{{ c.changes|pluralize }}{% if c.changes %}: {{ c.trail }}{% endif %}</p>
                     <table class="po-table">
-                      <thead><tr><th>Date</th><th>PO No</th><th>Status</th><th>Qty</th><th>Unit Price</th></tr></thead>
+                      <thead><tr><th>Date</th><th>Invoice No</th><th>Status</th><th>Qty</th><th>Unit Price</th></tr></thead>
                       <tbody>
                       {% for l in c.lines %}
                         <tr><td>{{ l.date|date:"d.m.y" }}</td><td><a class="po-link" href="{% url 'detailed_purchase_analysis_detail' l.po %}" target="_blank" rel="noopener">{{ l.po }}</a></td><td>{% if l.status == 'O' %}Open{% else %}Closed{% endif %}</td><td>{{ l.qty|floatformat:"-2" }}</td><td>{{ l.price|floatformat:2|intcomma }}</td></tr>
@@ -333,7 +333,7 @@
   </div>
   <div class="modal-bg" id="po-modal-bg">
     <div class="modal" role="dialog" aria-modal="true">
-      <div class="modal-head"><h3 id="po-modal-title">PO lines</h3><button type="button" class="modal-close" id="po-modal-close" aria-label="Close">&times;</button></div>
+      <div class="modal-head"><h3 id="po-modal-title">Invoice lines</h3><button type="button" class="modal-close" id="po-modal-close" aria-label="Close">&times;</button></div>
       <div class="modal-body" id="po-modal-body"></div>
     </div>
   </div>
@@ -606,7 +606,7 @@
       document.addEventListener('click', function (e) {
         var cell = e.target.closest('td.has-detail');
         if (!cell || e.target.closest('a')) return;
-        title.textContent = cell.getAttribute('data-title') || 'PO lines';
+        title.textContent = cell.getAttribute('data-title') || 'Invoice lines';
         body.innerHTML = cell.querySelector('.po-detail').innerHTML;
         bg.classList.add('active');
       });

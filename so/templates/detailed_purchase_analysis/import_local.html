@@ -109,7 +109,7 @@
       </tbody>
     </table>
   </div>
-  <p class="muted">Value without VAT; discounts given on a whole order are not deducted. Cancelled orders are not counted.
+  <p class="muted">Value without VAT; discounts given on a whole invoice are not deducted. Credit memos are subtracted. Cancelled documents are not counted.
     Click a value to see the suppliers and brands behind it.</p>
   {% if no_brand.total %}
   <p class="muted">{{ no_brand.total|floatformat:2|intcomma }} of the Local total is for items with no brand in the Item Master, which cannot be matched as Import.</p>

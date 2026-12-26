@@ -1,7 +1,7 @@
 """
 Detailed Purchase Analysis - Monthly Purchase Cost.
 
-Read-only page: for every item, the average price we actually PAID on purchase orders in each
+Read-only page: for every item, the average price we actually PAID on A/P invoices in each
 month of the selected year. Uses only the existing DetailedPurchaseOrder / DetailedPurchaseOrderItem
 tables (no sync or model changes) and reuses the helpers of detailed_purchase_analysis_views
 without modifying them.

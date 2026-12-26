@@ -1,12 +1,15 @@
 from unittest.mock import patch
 
 from django.contrib.auth.models import User
+from django.db.models import Sum
+from django.contrib.auth.models import User
 from django.test import TestCase
 from django.urls import reverse
 from reportlab import rl_config
 
-from .detailed_purchase_analysis_services import map_api_purchaseorder, save_detailed_purchaseorders
-from .models import DetailedPurchaseCancelledPO, Items
+from .detailed_purchase_analysis_views import live_lines, live_orders
+from .detailed_purchase_analysis_services import map_api_creditmemo, map_api_purchaseorder, save_detailed_purchaseorders
+from .models import DetailedPurchaseCancelledInvoice, Items
 
 
 def api_po(number, supplier, item, total, day='2026-03-05', status='bost_Close'):
@@ -50,7 +53,7 @@ class DetailedPurchaseListFilterTests(TestCase):
         self.assertEqual(self.total(start='2026-04-01', end='2026-04-30'), 7)
 
     def test_cancelled_pos_left_out(self):
-        DetailedPurchaseCancelledPO.objects.create(po_number='1')  # closed PO of 100, BrandX
+        DetailedPurchaseCancelledInvoice.objects.create(po_number='1')  # closed PO of 100, BrandX
         self.assertEqual(self.total(), 50)
         self.assertEqual(self.total(status='C'), 10)
         context = self.page(brand=['BrandX'])
@@ -61,11 +64,11 @@ class DetailedPurchaseListFilterTests(TestCase):
         self.assertIn('Row Total: 50.00', self.pdf_text(view='lines'))
 
     def test_cancelled_pos_hidden_on_every_page(self):
-        DetailedPurchaseCancelledPO.objects.create(po_number='5')  # the only 2025 PO
+        DetailedPurchaseCancelledInvoice.objects.create(po_number='5')  # the only 2025 PO
         detail = 'detailed_purchase_analysis_detail'
         self.assertEqual(self.client.get(reverse(detail, args=['5'])).status_code, 404)
         self.assertEqual(self.client.get(reverse(detail, args=['1'])).status_code, 200)
-        DetailedPurchaseCancelledPO.objects.create(po_number='1')  # 100 of A1
+        DetailedPurchaseCancelledInvoice.objects.create(po_number='1')  # 100 of A1
         cost = self.client.get(reverse('detailed_purchase_monthly_cost'), {'year': 2026, 'q': 'A1'})
         self.assertEqual(cost.context['rows'][0]['year_qty'], 1)
         report = self.client.get(reverse('purchase_import_local'), {'year': 2026})
@@ -121,3 +124,40 @@ class DetailedPurchaseListFilterTests(TestCase):
             self.assertEqual(self.export(view='lines').status_code, 400)
         self.client.logout()
         self.assertEqual(self.export(view='lines').status_code, 302)
+
+
+class ApInvoiceMappingTests(TestCase):
+    """Cancelled invoices and their cancellation documents must never be counted."""
+
+    def test_cancelled_and_cancellation_documents_are_hidden(self):
+        base = {'DocDate': '2026-03-01', 'DocumentStatus': 'bost_Close', 'DocumentLines': [
+            {'LineNum': 0, 'ItemCode': 'A1', 'Quantity': 1, 'Price': 10, 'LineTotal': 10}]}
+        save_detailed_purchaseorders([map_api_purchaseorder({**base, **extra}) for extra in (
+            {'DocNum': 1, 'Cancelled': 'tNO', 'CancelStatus': 'csNo'},
+            {'DocNum': 2, 'Cancelled': 'tYES', 'CancelStatus': 'csYes'},
+            {'DocNum': 3, 'Cancelled': 'tNO', 'CancelStatus': 'csCancellation'},
+        )])
+        self.assertEqual(list(live_orders().values_list('po_number', flat=True)), ['1'])
+        self.assertEqual(live_lines().count(), 1)
+
+    def test_service_charge_lines_are_left_out(self):
+        save_detailed_purchaseorders([map_api_purchaseorder({'DocNum': 9, 'DocDate': '2026-03-01', 'DocumentLines': [
+            {'LineNum': 0, 'ItemCode': None, 'ItemDescription': 'Custom Duty', 'LineTotal': 500}]})])
+        self.assertEqual(live_lines().count(), 0)
+
+    def test_credit_memo_is_netted_but_not_counted_as_an_invoice(self):
+        doc = {'DocNum': 7, 'DocDate': '2026-03-01', 'DocumentStatus': 'bost_Open', 'DocumentLines': [
+            {'LineNum': 0, 'ItemCode': 'A1', 'Quantity': 10, 'Price': 5, 'LineTotal': 50,
+             'RemainingOpenQuantity': 10, 'LineStatus': 'bost_Open'}]}
+        memo = {**doc, 'DocumentLines': [{**doc['DocumentLines'][0], 'Quantity': 2, 'LineTotal': 10}]}
+        # same DocNum on both: the credit memo must not overwrite the invoice
+        save_detailed_purchaseorders([map_api_purchaseorder(doc), map_api_creditmemo(memo)])
+        totals = live_lines().aggregate(q=Sum('quantity'), v=Sum('row_total'), p=Sum('pending_amount'))
+        self.assertEqual((totals['q'], totals['v'], totals['p']), (8, 40, 50))
+
+        user = User.objects.create_superuser('cn', 'cn@example.com', 'x')
+        self.client.force_login(user)
+        page = self.client.get(reverse('detailed_purchase_analysis_list'), {'year': 2026, 'view': 'lines'})
+        self.assertEqual(page.context['po_count'], 1)
+        self.assertContains(page, 'CN-7')
+        self.assertContains(self.client.get(reverse('detailed_purchase_analysis_detail', args=['CN-7'])), 'Credit Memo CN-7')

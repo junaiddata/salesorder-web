@@ -41,7 +41,7 @@ def xlsx_response(report, year, filter_lines):
     for row in report['summary']:
         line(ws, [row['label']], row, bold=row['key'] == 'all')
     ws.append([])
-    for label, value in filter_lines + [('Note', 'Value without VAT. Cancelled orders are not counted.')]:
+    for label, value in filter_lines + [('Note', 'Value without VAT. Credit memos are subtracted. Cancelled documents are not counted.')]:
         ws.append([label, None])
         text(ws.cell(row=ws.max_row, column=2), value)
     ws.column_dimensions['A'].width = 18
@@ -131,7 +131,7 @@ def pdf_response(report, year, filter_lines):
                             topMargin=8 * mm, bottomMargin=11 * mm, title='Import / Local Purchases')
     doc.build([Paragraph(f'Import / Local Purchases {year}', title),
                Paragraph(escape(sub), cell),
-               Paragraph('Value without VAT. Cancelled orders are not counted.', cell),
+               Paragraph('Value without VAT. Credit memos are subtracted. Cancelled documents are not counted.', cell),
                Spacer(1, 3 * mm), Paragraph('Summary', head), Spacer(1, 2 * mm), summary,
                Spacer(1, 6 * mm), Paragraph('By Supplier and Brand', head), Spacer(1, 2 * mm), details],
               onFirstPage=footer, onLaterPages=footer)

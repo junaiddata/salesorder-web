@@ -1,5 +1,5 @@
 """
-Detailed Purchase Analysis: open + closed purchase orders (item level) with warehouse.
+Detailed Purchase Analysis: open + closed A/P invoices (item level) with warehouse.
 Independent from sap_purchaseorder_views.py.
 """
 import calendar
@@ -21,9 +21,9 @@ from django.shortcuts import render, get_object_or_404
 from django.views.decorators.csrf import csrf_exempt
 from django.views.decorators.http import require_POST
 
-from .models import DetailedPurchaseCancelledPO, DetailedPurchaseOrder, DetailedPurchaseOrderItem, Items
+from .models import DetailedPurchaseCancelledInvoice, DetailedPurchaseInvoice, DetailedPurchaseInvoiceItem, Items
 from .detailed_purchase_analysis_pdf import build_brand_pdf, build_lines_pdf
-from .detailed_purchase_analysis_services import save_detailed_purchaseorders
+from .detailed_purchase_analysis_services import CREDIT_PREFIX, save_detailed_purchaseorders
 from .sap_purchaseorder_views import _user_can_see_price
 
 logger = logging.getLogger(__name__)
@@ -44,17 +44,23 @@ NO_BRAND_LABEL = 'No Brand (not in Item Master)'
 
 
 def _cancelled_numbers():
-    return DetailedPurchaseCancelledPO.objects.values('po_number')
+    return DetailedPurchaseCancelledInvoice.objects.values('po_number')
 
 
 def live_orders():
     """Open and closed POs. Cancelled ones (SAP reports them as Closed) are never shown."""
-    return DetailedPurchaseOrder.objects.exclude(po_number__in=_cancelled_numbers())
+    return DetailedPurchaseInvoice.objects.exclude(po_number__in=_cancelled_numbers())
 
 
 def live_lines():
     """PO lines of the orders in live_orders()."""
-    return DetailedPurchaseOrderItem.objects.exclude(purchaseorder__po_number__in=_cancelled_numbers())
+    # lines without an item code are service charges (rent, customs duty, freight...), not item purchases
+    return (DetailedPurchaseInvoiceItem.objects.exclude(purchaseorder__po_number__in=_cancelled_numbers())
+            .exclude(item_no=''))
+
+
+# condition matching invoice lines only, for "number of invoices" figures
+INVOICES_ONLY = ~Q(purchaseorder__po_number__startswith=CREDIT_PREFIX)
 
 
 def _with_brand(qs):
@@ -80,7 +86,7 @@ def _parse_date(s):
 @csrf_exempt
 @require_POST
 def detailed_purchase_analysis_receive(request):
-    """Receive mapped open+closed purchase orders pushed by the PC sync script."""
+    """Receive mapped open+closed A/P invoices pushed by the PC sync script."""
     try:
         data = json.loads(request.body)
         expected_key = getattr(settings, 'VPS_API_KEY', 'your-secret-api-key')
@@ -108,14 +114,12 @@ def _brand_comparison(qs, brand_filter, show_price):
 
     summary_rows = {
         r['brand']: r for r in qs.values('brand').annotate(
-            po_count=Count('purchaseorder_id', distinct=True),
-            open_po=Count('purchaseorder_id', filter=Q(purchaseorder__status='O'), distinct=True),
-            closed_po=Count('purchaseorder_id', filter=Q(purchaseorder__status='C'), distinct=True),
+            po_count=Count('purchaseorder_id', filter=INVOICES_ONLY, distinct=True),
+            open_po=Count('purchaseorder_id', filter=INVOICES_ONLY & Q(purchaseorder__status='O'), distinct=True),
+            closed_po=Count('purchaseorder_id', filter=INVOICES_ONLY & Q(purchaseorder__status='C'), distinct=True),
             item_count=Count('item_no', distinct=True),
             qty=Coalesce(Sum('quantity'), _ZERO),
-            open_qty=Coalesce(Sum('remaining_open_quantity'), _ZERO),
             value=Coalesce(Sum('row_total'), _ZERO),
-            pending=Coalesce(Sum('pending_amount'), _ZERO),
         )
     }
 
@@ -123,21 +127,17 @@ def _brand_comparison(qs, brand_filter, show_price):
     data = defaultdict(dict)
     grouped = qs.values('brand', 'item_no', 'purchaseorder__po_number').annotate(
         qty=Coalesce(Sum('quantity'), _ZERO),
-        open_qty=Coalesce(Sum('remaining_open_quantity'), _ZERO),
         value=Coalesce(Sum('row_total'), _ZERO),
-        pending=Coalesce(Sum('pending_amount'), _ZERO),
         description=Max('description'),
         po_date=Max('purchaseorder__posting_date'),
     )
     for r in grouped:
         d = data[r['brand']].setdefault(r['item_no'], {
             'item_code': r['item_no'], 'description': r['description'] or '', 'docs': {},
-            'qty': Decimal('0'), 'open_qty': Decimal('0'), 'value': Decimal('0'), 'pending': Decimal('0'),
+            'qty': Decimal('0'), 'value': Decimal('0'),
         })
         d['qty'] += r['qty']
-        d['open_qty'] += r['open_qty']
         d['value'] += r['value']
-        d['pending'] += r['pending']
         d['docs'][r['purchaseorder__po_number']] = r['po_date']
         if not d['description'] and r['description']:
             d['description'] = r['description']
@@ -178,8 +178,8 @@ def _brand_comparison(qs, brand_filter, show_price):
             'brand': label_of(brand),
             'po_count': r.get('po_count', 0), 'open_po': r.get('open_po', 0), 'closed_po': r.get('closed_po', 0),
             'item_count': r.get('item_count', 0),
-            'qty': qty, 'open_qty': r.get('open_qty', Decimal('0')),
-            'value': value, 'pending': r.get('pending', Decimal('0')),
+            'qty': qty,
+            'value': value,
             'avg_rate': (value / qty) if qty else Decimal('0'),
             'share': pct(value, grand_value),
         })
@@ -262,17 +262,14 @@ def _order_lines(qs):
 
 @login_required
 def detailed_purchase_analysis_list(request):
-    """Item-level list of open and closed purchase orders with filters."""
+    """Item-level list of open and closed A/P invoices with filters."""
     qs, applied = _filtered_items(request)
     selected_year, selected_months = applied['selected_year'], applied['selected_months']
     q, status, warehouse = applied['q'], applied['status'], applied['warehouse']
     purchaser_filter, brand_filter = applied['purchaser_filter'], applied['brand_filter']
 
-    totals = qs.aggregate(
-        row_total=Coalesce(Sum('row_total'), _ZERO),
-        pending=Coalesce(Sum('pending_amount'), _ZERO),
-    )
-    po_count = qs.values('purchaseorder_id').distinct().count()
+    totals = qs.aggregate(row_total=Coalesce(Sum('row_total'), _ZERO))
+    po_count = qs.filter(INVOICES_ONLY).values('purchaseorder_id').distinct().count()
     line_count = qs.count()
 
     show_price = _user_can_see_price(request)
@@ -395,13 +392,10 @@ def detailed_purchase_analysis_export_pdf(request):
             status=400, content_type='text/plain')
 
     show_price = _user_can_see_price(request)
-    totals = qs.aggregate(
-        row_total=Coalesce(Sum('row_total'), _ZERO),
-        pending=Coalesce(Sum('pending_amount'), _ZERO),
-    )
-    summary = f"Purchase Orders: {qs.values('purchaseorder_id').distinct().count()} | Items: {line_count}"
+    totals = qs.aggregate(row_total=Coalesce(Sum('row_total'), _ZERO))
+    summary = f"Invoices: {qs.filter(INVOICES_ONLY).values('purchaseorder_id').distinct().count()} | Items: {line_count}"
     if show_price:
-        summary += f" | Row Total: {totals['row_total']:,.2f} | Pending: {totals['pending']:,.2f}"
+        summary += f" | Row Total: {totals['row_total']:,.2f}"
     notes = _filter_notes(applied) + [summary]
 
     response = HttpResponse(content_type='application/pdf')
@@ -419,11 +413,10 @@ def detailed_purchase_analysis_export_pdf(request):
 def detailed_purchase_analysis_detail(request, po_number):
     po = get_object_or_404(live_orders(), po_number=po_number)
     items = _with_brand(po.items.all()).order_by('line_no', 'id')
-    pending_total = items.aggregate(t=Coalesce(Sum('pending_amount'), _ZERO))['t'] or Decimal('0.00')
     return render(request, 'detailed_purchase_analysis/detail.html', {
         'po': po,
         'items': items,
         'status_label': 'Open' if po.status == 'O' else 'Closed',
-        'pending_total': pending_total,
+        'is_credit': po.po_number.startswith(CREDIT_PREFIX),
         'show_price': _user_can_see_price(request),
     })

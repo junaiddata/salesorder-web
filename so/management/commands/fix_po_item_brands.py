@@ -21,7 +21,7 @@ import requests
 from django.core.management.base import BaseCommand, CommandError
 from django.db.models import Q
 
-from so.models import DetailedPurchaseOrderItem, IgnoreList, Items
+from so.models import DetailedPurchaseInvoiceItem, IgnoreList, Items
 
 DEFAULT_STOCK_URL = "https://stock.junaidworld.com/api/stock"
 
@@ -63,7 +63,7 @@ class Command(BaseCommand):
         url = os.getenv("STOCK_API_URL", DEFAULT_STOCK_URL).strip()
 
         po_codes = set(
-            DetailedPurchaseOrderItem.objects.exclude(item_no__isnull=True).exclude(item_no='')
+            DetailedPurchaseInvoiceItem.objects.exclude(item_no__isnull=True).exclude(item_no='')
             .values_list('item_no', flat=True).distinct()
         )
         branded = set(

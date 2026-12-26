@@ -19,7 +19,9 @@ from django.shortcuts import redirect, render
 from django.urls import reverse
 from django.utils.http import urlencode
 
-from .detailed_purchase_analysis_views import DEFAULT_YEAR, FIRST_YEAR, NO_BRAND_LABEL, _with_brand, live_lines, live_orders
+from .detailed_purchase_analysis_views import (
+    DEFAULT_YEAR, FIRST_YEAR, INVOICES_ONLY, NO_BRAND_LABEL, _with_brand, live_lines, live_orders,
+)
 from .models import ImportBrandSupplier, Items
 from .purchase_import_local_export import pdf_response, xlsx_response
 from .sap_purchaseorder_views import _user_can_see_price
@@ -136,7 +138,7 @@ def _suppliers_of_brand(brand):
         live_lines().filter(item_no__in=codes)
         .values('purchaseorder__supplier_code')
         .annotate(name=Max('purchaseorder__supplier_name'),
-                  orders=Count('purchaseorder_id', distinct=True))
+                  orders=Count('purchaseorder_id', filter=INVOICES_ONLY, distinct=True))
         .order_by()
     )
     saved = dict(ImportBrandSupplier.objects.filter(brand=brand).values_list('supplier_code', 'supplier_name'))

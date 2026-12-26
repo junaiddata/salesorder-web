@@ -95,7 +95,7 @@ def xlsx_response(rows, year, filter_lines):
     ws.auto_filter.ref = ws.dimensions
 
     info = wb.create_sheet('Filter')
-    info.append(['Report', 'Monthly Purchase Cost (last PO price of each month)'])
+    info.append(['Report', 'Monthly Purchase Cost (last invoice price of each month)'])
     info.append(['Year', year])
     info.append(['Exported', timezone.localtime().strftime('%d %b %Y %H:%M')])
     for label, value in filter_lines:
@@ -199,7 +199,7 @@ def pdf_response(rows, year, filter_lines, columns=None):
     doc = SimpleDocTemplate(buf, pagesize=page, leftMargin=8 * mm, rightMargin=8 * mm, topMargin=8 * mm, bottomMargin=11 * mm,
                             title='Monthly Purchase Cost', author='Junaid')
     doc.build([Paragraph('Monthly Purchase Cost', title),
-               Paragraph('Last PO price of each month', cell), Paragraph(escape(sub), cell),
+               Paragraph('Last invoice price of each month', cell), Paragraph(escape(sub), cell),
                Spacer(1, 3 * mm), table], onFirstPage=footer, onLaterPages=footer)
     resp = HttpResponse(buf.getvalue(), content_type='application/pdf')
     resp['Content-Disposition'] = f'attachment; filename="monthly_purchase_cost_{year}_{_stamp()}.pdf"'

@@ -194,7 +194,7 @@ urlpatterns += [
     path('sapsalesorders/sync-api/', sap_salesorder_views.sync_salesorders_from_api, name='sync_salesorders_api'),
     path('sapsalesorders/sync-api-receive/', sap_salesorder_views.sync_salesorders_api_receive, name='sync_salesorders_api_receive'),
     # Detailed Purchase Analysis (open + closed POs, with warehouse) - separate from sappurchaseorders/
-    path('detailed-purchase-analysis/sync-receive/', detailed_purchase_analysis_views.detailed_purchase_analysis_receive, name='detailed_purchase_analysis_receive'),
+    path('detailed-purchase-analysis/sync-receive-invoices/', detailed_purchase_analysis_views.detailed_purchase_analysis_receive, name='detailed_purchase_analysis_receive'),
     path('detailed-purchase-analysis/', detailed_purchase_analysis_views.detailed_purchase_analysis_list, name='detailed_purchase_analysis_list'),
     path('detailed-purchase-analysis/export-pdf/', detailed_purchase_analysis_views.detailed_purchase_analysis_export_pdf, name='detailed_purchase_analysis_export_pdf'),
     path('detailed-purchase-analysis/monthly-cost/', detailed_purchase_cost_views.detailed_purchase_monthly_cost, name='detailed_purchase_monthly_cost'),

@@ -83,11 +83,11 @@ def _build(out, notes, body):
 
 def build_lines_pdf(out, notes, items, show_price):
     headers = ['Doc No', 'Status', 'Date', 'Supplier Code', 'Supplier Name', 'Item No',
-               'Description', 'Brand', 'Whs', 'Qty', 'Open Qty']
-    widths = [15, 11, 14, 17, 36, 26, 46, 22, 10, 13, 13]
+               'Description', 'Brand', 'Whs', 'Qty']
+    widths = [15, 11, 14, 17, 36, 26, 46, 22, 10, 13]
     if show_price:
-        headers += ['Price', 'Pending', 'Row Total']
-        widths += [16, 18, 18]
+        headers += ['Price', 'Row Total']
+        widths += [16, 18]
     rows = []
     for item in items:
         po = item.purchaseorder
@@ -96,27 +96,27 @@ def build_lines_pdf(out, notes, items, show_price):
             po.posting_date.strftime('%d.%m.%y') if po.posting_date else '-',
             po.supplier_code or '-', po.supplier_name or '', item.item_no or '-', item.description or '',
             item.brand or '-', item.warehouse_code or '-',
-            _qty(item.quantity), _qty(item.remaining_open_quantity),
+            _qty(item.quantity),
         ]
         if show_price:
-            row += [_money(item.price), _money(item.pending_amount), _money(item.row_total)]
+            row += [_money(item.price), _money(item.row_total)]
         rows.append(row)
     if rows:
         body = [_table(headers, rows, widths, set(range(9, len(headers))))]
     else:
-        body = [_para('No purchase order items found.', _NOTE)]
+        body = [_para('No invoice items found.', _NOTE)]
     _build(out, notes, body)
 
 
 def build_brand_pdf(out, notes, brand_summaries, rank_rows, show_price):
     """Metric summary for all brands, then one ranked item table per brand."""
     metrics = [
-        ('Purchase Orders', 'po_count', _qty), ('Open POs', 'open_po', _qty), ('Closed POs', 'closed_po', _qty),
-        ('Items', 'item_count', _qty), ('Quantity', 'qty', _qty), ('Open Quantity', 'open_qty', _qty),
+        ('Invoices', 'po_count', _qty), ('Open Invoices', 'open_po', _qty), ('Closed Invoices', 'closed_po', _qty),
+        ('Items', 'item_count', _qty), ('Quantity', 'qty', _qty),
     ]
     if show_price:
         metrics += [
-            ('Total Value', 'value', _money), ('Pending Value', 'pending', _money),
+            ('Total Value', 'value', _money),
             ('Average Rate', 'avg_rate', _money), ('Share of Selected', 'share', lambda v: f'{v:.1f}%'),
         ]
     body = [Paragraph('Brand comparison', _SECTION)]
@@ -128,11 +128,11 @@ def build_brand_pdf(out, notes, brand_summaries, rank_rows, show_price):
         width = WIDTH * len(headers) / (BRANDS_PER_TABLE + 1)
         body += [_table(headers, rows, [1] * len(headers), set(range(1, len(headers))), width), Spacer(1, 4 * mm)]
 
-    headers = ['#', 'Item', 'Description', 'Doc No', 'Qty', 'Open Qty']
-    widths = [9, 34, 80, 36, 18, 18]
+    headers = ['#', 'Item', 'Description', 'Doc No', 'Qty']
+    widths = [9, 34, 80, 36, 18]
     if show_price:
-        headers += ['Current Cost', 'Value', 'Pending']
-        widths += [22, 26, 26]
+        headers += ['Current Cost', 'Value']
+        widths += [22, 26]
     for index, summary in enumerate(brand_summaries):
         body.append(CondPageBreak(30 * mm))  # don't leave a brand heading alone at the foot of a page
         body.append(Paragraph(escape(summary['brand']), _SECTION))
@@ -142,13 +142,13 @@ def build_brand_pdf(out, notes, brand_summaries, rank_rows, show_price):
             if not c:
                 continue
             docs = ', '.join(c['doc_list']) + (f' +{c["doc_more"]} more' if c['doc_more'] else '')
-            row = [rank['rank'], c['item_code'] or '-', c['description'], docs, _qty(c['qty']), _qty(c['open_qty'])]
+            row = [rank['rank'], c['item_code'] or '-', c['description'], docs, _qty(c['qty'])]
             if show_price:
                 cost = c['current_cost']
-                row += ['-' if cost is None else _money(cost), _money(c['value']), _money(c['pending'])]
+                row += ['-' if cost is None else _money(cost), _money(c['value'])]
             rows.append(row)
         if rows:
             body.append(_table(headers, rows, widths, set(range(4, len(headers)))))
         else:
-            body.append(_para('No purchase orders found for this brand with the selected filters.', _NOTE))
+            body.append(_para('No invoices found for this brand with the selected filters.', _NOTE))
     _build(out, notes, body)

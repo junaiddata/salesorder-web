@@ -1,5 +1,5 @@
 """
-Detailed Purchase Analysis: mapping + saving of open AND closed purchase orders,
+Detailed Purchase Analysis: mapping + saving of open AND closed A/P invoices,
 including the per-line WarehouseCode.
 
 Everything here is independent from the existing open-PO sync
@@ -11,9 +11,12 @@ from decimal import Decimal
 
 from django.db import transaction
 
-from .models import DetailedPurchaseCancelledPO, DetailedPurchaseOrder, DetailedPurchaseOrderItem
+from .models import DetailedPurchaseCancelledInvoice, DetailedPurchaseInvoice, DetailedPurchaseInvoiceItem
 
 logger = logging.getLogger(__name__)
+
+# A/P credit memos are saved in the same tables as invoices; the prefix keeps their numbers apart
+CREDIT_PREFIX = 'CN-'
 
 
 def _dec(x, places=2) -> Decimal:
@@ -42,7 +45,7 @@ def _parse_date(value):
 
 
 def map_api_purchaseorder(api_order: dict) -> dict:
-    """Map one raw SAP PurchaseOrder API record to a plain dict (JSON-safe)."""
+    """Map one raw SAP APInvoice API record to a plain dict (JSON-safe)."""
     bp = api_order.get('BusinessPartner') or {}
     sales_person = api_order.get('SalesPerson') or {}
 
@@ -95,16 +98,35 @@ def map_api_purchaseorder(api_order: dict) -> dict:
         'vat_sum': api_order.get('VatSum', 0) or 0,
         'total_discount': api_order.get('TotalDiscount', 0) or 0,
         'status': status,
-        'cancelled': api_order.get('Cancelled') == 'tYES',
+        # a cancelled invoice and the cancellation document SAP creates for it are both left out
+        'cancelled': (api_order.get('Cancelled') == 'tYES'
+                      or api_order.get('CancelStatus') in ('csYes', 'csCancellation')),
         'closing_remarks': closing_remarks,
         'items': items,
     }
 
 
+def map_api_creditmemo(api_memo: dict) -> dict:
+    """
+    Map one raw SAP APCreditMemo record: same shape as an invoice, but quantities and values are
+    negative (so totals become net of returns) and nothing is open or pending. Unit price stays positive.
+    """
+    mapped = map_api_purchaseorder(api_memo)
+    mapped['po_number'] = CREDIT_PREFIX + mapped['po_number'] if mapped['po_number'] else ''
+    for key in ('document_total', 'row_total_sum', 'vat_sum', 'total_discount'):
+        mapped[key] = -(mapped[key] or 0)
+    for item in mapped['items']:
+        item['quantity'] = -item['quantity']
+        item['row_total'] = -item['row_total']
+        item['remaining_open_quantity'] = 0
+        item['pending_amount'] = 0
+    return mapped
+
+
 def save_detailed_purchaseorders(purchase_orders: list) -> dict:
     """
     Upsert POs by po_number (never deletes other POs) and rebuild each PO's lines.
-    Only touches the DetailedPurchaseOrder* tables.
+    Only touches the DetailedPurchaseInvoice* tables.
     """
     stats = {'created': 0, 'updated': 0, 'total_items': 0, 'skipped': 0}
 
@@ -133,19 +155,19 @@ def save_detailed_purchaseorders(purchase_orders: list) -> dict:
                 'status': mapped.get('status') or 'C',
                 'closing_remarks': mapped.get('closing_remarks') or '',
             }
-            po, created = DetailedPurchaseOrder.objects.update_or_create(po_number=po_no, defaults=defaults)
+            po, created = DetailedPurchaseInvoice.objects.update_or_create(po_number=po_no, defaults=defaults)
             stats['created' if created else 'updated'] += 1
 
             # a sync script that does not send the flag leaves the saved value as it is
             if 'cancelled' in mapped:
                 if mapped['cancelled']:
-                    DetailedPurchaseCancelledPO.objects.get_or_create(po_number=po_no)
+                    DetailedPurchaseCancelledInvoice.objects.get_or_create(po_number=po_no)
                 else:
-                    DetailedPurchaseCancelledPO.objects.filter(po_number=po_no).delete()
+                    DetailedPurchaseCancelledInvoice.objects.filter(po_number=po_no).delete()
 
             po.items.all().delete()
             items = [
-                DetailedPurchaseOrderItem(
+                DetailedPurchaseInvoiceItem(
                     purchaseorder=po,
                     line_no=it.get('line_no', 1),
                     item_no=it.get('item_no') or '',
@@ -160,7 +182,7 @@ def save_detailed_purchaseorders(purchase_orders: list) -> dict:
                 )
                 for it in mapped.get('items', [])
             ]
-            DetailedPurchaseOrderItem.objects.bulk_create(items, batch_size=2000)
+            DetailedPurchaseInvoiceItem.objects.bulk_create(items, batch_size=2000)
             stats['total_items'] += len(items)
 
     return stats

@@ -6,7 +6,7 @@ from django.test import TestCase
 from django.urls import reverse
 
 from .detailed_purchase_analysis_services import map_api_purchaseorder, save_detailed_purchaseorders
-from .models import DetailedPurchaseCancelledPO, ImportBrandSupplier, Items
+from .models import DetailedPurchaseCancelledInvoice, ImportBrandSupplier, Items
 
 
 def api_po(number, supplier, item, total, day='2026-03-05', status='bost_Close', cancelled='tNO'):
@@ -56,9 +56,9 @@ class ImportLocalPurchaseTests(TestCase):
         old = map_api_purchaseorder(api_po(4, 'V1', 'A1', 999))
         del old['cancelled']
         save_detailed_purchaseorders([old])
-        self.assertTrue(DetailedPurchaseCancelledPO.objects.filter(po_number='4').exists())
+        self.assertTrue(DetailedPurchaseCancelledInvoice.objects.filter(po_number='4').exists())
         self.save(api_po(4, 'V1', 'A1', 999))
-        self.assertFalse(DetailedPurchaseCancelledPO.objects.exists())
+        self.assertFalse(DetailedPurchaseCancelledInvoice.objects.exists())
 
     def test_settings_save_edit_remove(self):
         url = reverse('purchase_import_settings')
