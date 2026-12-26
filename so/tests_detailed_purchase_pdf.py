@@ -80,6 +80,21 @@ class DetailedPurchaseListFilterTests(TestCase):
         self.assertEqual(len(context['rank_rows']), 1)
         self.assertEqual(context['rank_rows'][0]['cells'][0]['doc_list'], ['2', '1'])
 
+    def test_brand_total_column(self):
+        line = {'Quantity': 1, 'Price': 10, 'LineTotal': 10}
+        save_detailed_purchaseorders([map_api_purchaseorder({  # one invoice holding both brands
+            'DocNum': 6, 'DocDate': '2026-05-01', 'DocumentStatus': 'bost_Open',
+            'DocumentLines': [{**line, 'LineNum': 0, 'ItemCode': 'A1'}, {**line, 'LineNum': 1, 'ItemCode': 'B1'}],
+        })])
+        total, x, y = self.page(brand=['BrandX', 'BrandY'])['summary_columns']
+        self.assertEqual((x['po_count'], y['po_count'], total['po_count']), (3, 2, 4))
+        self.assertEqual((total['open_po'], total['closed_po'], total['item_count']), (2, 2, 2))
+        self.assertEqual((total['qty'], total['value'], total['share']), (5, 167, 100))
+        self.assertEqual(total['value'], x['value'] + y['value'])
+        # only the selected brands are totalled
+        self.assertEqual(self.page(brand=['BrandY'])['summary_columns'][0]['value'], 17)
+        self.assertIn('167.00', self.pdf_text(brand=['BrandX', 'BrandY']))
+
     def export(self, **params):
         return self.client.get(reverse('detailed_purchase_analysis_export_pdf'), params)
 

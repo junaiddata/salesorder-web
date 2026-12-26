@@ -108,8 +108,8 @@ def build_lines_pdf(out, notes, items, show_price):
     _build(out, notes, body)
 
 
-def build_brand_pdf(out, notes, brand_summaries, rank_rows, show_price):
-    """Metric summary for all brands, then one ranked item table per brand."""
+def build_brand_pdf(out, notes, summary_columns, brand_summaries, rank_rows, show_price):
+    """Metric summary (total first, then each brand), then one ranked item table per brand."""
     metrics = [
         ('Invoices', 'po_count', _qty), ('Open Invoices', 'open_po', _qty), ('Closed Invoices', 'closed_po', _qty),
         ('Items', 'item_count', _qty), ('Quantity', 'qty', _qty),
@@ -120,8 +120,8 @@ def build_brand_pdf(out, notes, brand_summaries, rank_rows, show_price):
             ('Average Rate', 'avg_rate', _money), ('Share of Selected', 'share', lambda v: f'{v:.1f}%'),
         ]
     body = [Paragraph('Brand comparison', _SECTION)]
-    for start in range(0, len(brand_summaries), BRANDS_PER_TABLE):
-        chunk = brand_summaries[start:start + BRANDS_PER_TABLE]
+    for start in range(0, len(summary_columns), BRANDS_PER_TABLE):
+        chunk = summary_columns[start:start + BRANDS_PER_TABLE]
         headers = ['Metric'] + [s['brand'] for s in chunk]
         rows = [[label] + [fmt(s[key]) for s in chunk] for label, key, fmt in metrics]
         # Same column width whatever the number of brands

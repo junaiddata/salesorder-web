@@ -107,21 +107,28 @@ def detailed_purchase_analysis_receive(request):
 def _brand_comparison(qs, brand_filter, show_price):
     """
     Brand-wise comparison (same layout idea as Supplier/Brandwise Item Analysis):
-      - summary: one column per selected brand
+      - summary: a Total column for the selected brands, then one column per selected brand
       - ranked: each brand's items ranked side by side (by value, or qty if prices hidden)
     """
     pct = lambda a, b: (a / b * 100) if b else Decimal('0')
 
-    summary_rows = {
-        r['brand']: r for r in qs.values('brand').annotate(
-            po_count=Count('purchaseorder_id', filter=INVOICES_ONLY, distinct=True),
-            open_po=Count('purchaseorder_id', filter=INVOICES_ONLY & Q(purchaseorder__status='O'), distinct=True),
-            closed_po=Count('purchaseorder_id', filter=INVOICES_ONLY & Q(purchaseorder__status='C'), distinct=True),
-            item_count=Count('item_no', distinct=True),
-            qty=Coalesce(Sum('quantity'), _ZERO),
-            value=Coalesce(Sum('row_total'), _ZERO),
-        )
+    figures = {
+        'po_count': Count('purchaseorder_id', filter=INVOICES_ONLY, distinct=True),
+        'open_po': Count('purchaseorder_id', filter=INVOICES_ONLY & Q(purchaseorder__status='O'), distinct=True),
+        'closed_po': Count('purchaseorder_id', filter=INVOICES_ONLY & Q(purchaseorder__status='C'), distinct=True),
+        'item_count': Count('item_no', distinct=True),
+        'qty': Coalesce(Sum('quantity'), _ZERO),
+        'value': Coalesce(Sum('row_total'), _ZERO),
     }
+    summary_rows = {r['brand']: r for r in qs.values('brand').annotate(**figures)}
+    # qs is already limited to the selected brands. Totalled in the database rather than by adding the
+    # brand columns, so an invoice with lines from several brands is counted once.
+    total = qs.aggregate(**figures)
+    total.update(
+        brand='Total', is_total=True,
+        avg_rate=(total['value'] / total['qty']) if total['qty'] else Decimal('0'),
+        share=pct(total['value'], total['value']),
+    )
 
     # brand -> item_no -> aggregates (grouped by PO number in SQL, merged here)
     data = defaultdict(dict)
@@ -190,7 +197,7 @@ def _brand_comparison(qs, brand_filter, show_price):
             'rank': i + 1,
             'cells': [ranked[b][i] if i < len(ranked[b]) else None for b in brand_filter],
         })
-    return brand_summaries, rank_rows
+    return [total] + brand_summaries, brand_summaries, rank_rows
 
 
 def _filtered_items(request):
@@ -281,9 +288,9 @@ def detailed_purchase_analysis_list(request):
         page_size = 100
     page_size = max(10, min(page_size, 200))
 
-    brand_summaries, rank_rows = [], []
+    summary_columns, brand_summaries, rank_rows = [], [], []
     if view_mode == 'brand' and brand_filter:
-        brand_summaries, rank_rows = _brand_comparison(qs, brand_filter, show_price)
+        summary_columns, brand_summaries, rank_rows = _brand_comparison(qs, brand_filter, show_price)
         paginator = Paginator(rank_rows, page_size)
         page_obj = paginator.get_page(request.GET.get('page'))
         rank_rows = list(page_obj.object_list)
@@ -328,6 +335,7 @@ def detailed_purchase_analysis_list(request):
         'pdf_max_lines': PDF_MAX_LINES,
         'line_count': line_count,
         'view_mode': view_mode,
+        'summary_columns': summary_columns,
         'brand_summaries': brand_summaries,
         'rank_rows': rank_rows,
         'po_count': po_count,
@@ -404,8 +412,8 @@ def detailed_purchase_analysis_export_pdf(request):
     if lines_view:
         build_lines_pdf(response, notes, _order_lines(qs), show_price)
     else:
-        brand_summaries, rank_rows = _brand_comparison(qs, brand_filter, show_price)
-        build_brand_pdf(response, notes, brand_summaries, rank_rows, show_price)
+        summary_columns, brand_summaries, rank_rows = _brand_comparison(qs, brand_filter, show_price)
+        build_brand_pdf(response, notes, summary_columns, brand_summaries, rank_rows, show_price)
     return response
 
 
