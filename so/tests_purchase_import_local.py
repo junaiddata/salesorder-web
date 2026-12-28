@@ -1,10 +1,13 @@
 from datetime import date
 from decimal import Decimal
+from io import BytesIO
 
 from django.contrib.auth.models import User
 from django.test import TestCase
 from django.urls import reverse
+from openpyxl import load_workbook
 
+from .detailed_purchase_analysis_views import NO_BRAND_LABEL
 from .detailed_purchase_analysis_services import map_api_purchaseorder, save_detailed_purchaseorders
 from .models import DetailedPurchaseCancelledInvoice, ImportBrandSupplier, Items
 
@@ -85,6 +88,42 @@ class ImportLocalPurchaseTests(TestCase):
         self.assertIn('spreadsheetml', response['Content-Type'])
         page = self.client.get(reverse('detailed_purchase_monthly_cost'), {'year': 2026})
         self.assertContains(page, reverse('purchase_import_local'))
+
+    def popup(self, export, popup, month, **params):
+        return self.client.get(reverse('purchase_import_local'),
+                               {'year': 2026, 'export': export, 'popup': popup, 'month': month, **params})
+
+    def sheet(self, response):
+        self.assertIn('spreadsheetml', response['Content-Type'])
+        return [list(r) for r in load_workbook(BytesIO(response.content)).active.values]
+
+    def test_popup_excel_matches_popup_rows(self):
+        ImportBrandSupplier.objects.create(brand='BrandX', supplier_code='V1')
+        rows = self.sheet(self.popup('xlsx', 'local', 'total'))
+        self.assertEqual(rows[:4], [
+            ['Supplier', 'Brand', 'Type', 'Value'],
+            ['Supplier V2', 'BrandX', 'Local', 40],
+            ['Supplier V1', f'BrandY, {NO_BRAND_LABEL}', 'Local', 10],
+            ['Total', None, None, 50],
+        ])
+        # one month, and the filters applied on the page
+        self.assertEqual(self.sheet(self.popup('xlsx', 'all', '3'))[1:3],
+                         [['Supplier V1', 'BrandY', 'Local', 7], ['Total', None, None, 7]])
+        self.assertEqual(self.sheet(self.popup('xlsx', 'all', 'total', status='O'))[2], ['Total', None, None, 40])
+
+    def test_popup_pdf_with_long_brand_list(self):
+        for i in range(400):
+            Items.objects.create(item_code=f'M{i}', item_description='m', item_firm=f'Long brand name {i}')
+        self.save(*[api_po(100 + i, 'V9', f'M{i}', 1) for i in range(400)])
+        response = self.popup('pdf', 'local', 'total')
+        self.assertTrue(response.content.startswith(b'%PDF'))
+        self.assertIn('Local_Year_total_2026_Purchases', response['Content-Disposition'])
+
+    def test_popup_export_rejects_bad_selection_and_needs_price_permission(self):
+        for popup, month in (('nope', 'total'), ('local', '12'), ('local', '')):
+            self.assertEqual(self.popup('pdf', popup, month).status_code, 400)
+        self.client.force_login(User.objects.create_user('staffless', password='x'))
+        self.assertContains(self.popup('xlsx', 'all', 'total'), 'do not have permission')
 
     def test_saved_list_is_paged(self):
         for i in range(12):

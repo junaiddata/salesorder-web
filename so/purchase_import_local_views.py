@@ -15,6 +15,7 @@ from django.core.paginator import Paginator
 from django.db import transaction
 from django.db.models import Count, Max, Sum
 from django.db.models.functions import ExtractMonth
+from django.http import HttpResponseBadRequest
 from django.shortcuts import redirect, render
 from django.urls import reverse
 from django.utils.http import urlencode
@@ -23,10 +24,11 @@ from .detailed_purchase_analysis_views import (
     DEFAULT_YEAR, FIRST_YEAR, INVOICES_ONLY, NO_BRAND_LABEL, _with_brand, live_lines, live_orders,
 )
 from .models import ImportBrandSupplier, Items
-from .purchase_import_local_export import pdf_response, xlsx_response
+from .purchase_import_local_export import pdf_response, popup_pdf_response, popup_xlsx_response, xlsx_response
 from .sap_purchaseorder_views import _user_can_see_price
 
 ZERO = Decimal('0')
+POPUP_LABELS = {'import': 'Import', 'local': 'Local', 'all': 'All Purchases'}
 
 
 def _new_row(**extra):
@@ -76,6 +78,24 @@ def build_report(lines):
     }
 
 
+def popup_rows(details, kind, month):
+    """The rows of the screen popup (same as show() in the template): one per supplier and type, all brands added up.
+
+    month is 0-11, or None for the year total.
+    """
+    merged = {}
+    for d in details:
+        value = d['total'] if month is None else d['months'][month]
+        if not value or (kind != 'all' and d['kind'] != kind):
+            continue
+        row = merged.setdefault((d['kind'], d['supplier_code'] or d['supplier']),
+                                {'kind': d['kind'], 'supplier': d['supplier'], 'brands': [], 'value': ZERO})
+        row['value'] += value
+        if d['brand'] not in row['brands']:
+            row['brands'].append(d['brand'])
+    return sorted(merged.values(), key=lambda r: -r['value'])
+
+
 @login_required
 def import_local_report(request):
     show_price = _user_can_see_price(request)
@@ -109,6 +129,17 @@ def import_local_report(request):
             ('Warehouse', warehouse or 'All'),
             ('Purchaser', ', '.join(purchasers_sel) or 'All'),
         ]
+        if 'popup' in request.GET:
+            kind = request.GET['popup']
+            month_param = request.GET.get('month', '')
+            months = {str(i): i for i in range(12)}
+            if kind not in POPUP_LABELS or (month_param != 'total' and month_param not in months):
+                return HttpResponseBadRequest('Unknown popup selection.')
+            month = months.get(month_param)
+            period = 'Year total' if month is None else calendar.month_abbr[month + 1]
+            respond = popup_pdf_response if request.GET['export'] == 'pdf' else popup_xlsx_response
+            return respond(popup_rows(report['details'], kind, month),
+                           f'{POPUP_LABELS[kind]} - {period} {selected_year}', filter_lines)
         if request.GET.get('export') == 'pdf':
             return pdf_response(report, selected_year, filter_lines)
         return xlsx_response(report, selected_year, filter_lines)

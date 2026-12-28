@@ -15,6 +15,7 @@
     .modal-bg.active { display: flex; }
     .modal { background: #fff; border-radius: 12px; width: 100%; max-width: 760px; max-height: 80vh; display: flex; flex-direction: column; }
     .modal-head { display: flex; justify-content: space-between; align-items: center; padding: 14px 18px; border-bottom: 1px solid #e2e8f0; }
+    .modal-actions { display: flex; align-items: center; gap: 8px; }
     .modal-close { border: none; background: none; font-size: 1.4rem; cursor: pointer; }
     .modal-body { overflow: auto; }
   </style>
@@ -128,7 +129,12 @@
 
   <div class="modal-bg" id="modal">
     <div class="modal" role="dialog" aria-modal="true">
-      <div class="modal-head"><h3 id="modal-title"></h3><button type="button" class="modal-close" id="modal-close" aria-label="Close">&times;</button></div>
+      <div class="modal-head"><h3 id="modal-title"></h3>
+        <div class="modal-actions" id="modal-export" data-query="{{ querystring }}">
+          <a class="btn btn-small" id="modal-xlsx">Excel</a>
+          <a class="btn btn-small" id="modal-pdf">PDF</a>
+          <button type="button" class="modal-close" id="modal-close" aria-label="Close">&times;</button>
+        </div></div>
       <div class="modal-body"><table>
         <thead><tr><th class="left">Supplier</th><th class="left">Brand</th><th class="left">Type</th><th>Value</th></tr></thead>
         <tbody id="modal-rows"></tbody>
@@ -187,6 +193,11 @@
         });
         document.getElementById('modal-title').textContent =
           { 'import': 'Import', local: 'Local', all: 'All Purchases' }[kind] + ' - ' + (month === 'total' ? 'Year total' : months[Number(month)]);
+        var query = document.getElementById('modal-export').dataset.query;
+        ['xlsx', 'pdf'].forEach(function (type) {
+          document.getElementById('modal-' + type).href =
+            '?' + (query ? query + '&' : '') + 'export=' + type + '&popup=' + kind + '&month=' + month;
+        });
         modal.classList.add('active');
       }
       document.querySelectorAll('button.cell').forEach(function (b) {
