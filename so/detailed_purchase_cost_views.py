@@ -6,9 +6,10 @@ month of the selected year. Uses only the existing DetailedPurchaseOrder / Detai
 tables (no sync or model changes) and reuses the helpers of detailed_purchase_analysis_views
 without modifying them.
 
-Price used everywhere on this page = the PO line `price` exactly as the SAP API sends it.
+Price used everywhere on this page = the line `net_price`: the SAP line price minus the line's share of the
+discount given on the whole invoice.
 Monthly figure of an item = Sum(price * quantity) / Sum(quantity) over its PO lines posted in that
-month (quantity-weighted average of the API prices). Lines with no quantity or no
+month (quantity-weighted average of those prices). Lines with no quantity or no
 value are ignored so they cannot drag the average down.
 """
 import calendar
@@ -34,8 +35,8 @@ from .sap_purchaseorder_views import _user_can_see_price
 # A price counts as "changed" when it differs from the previous PO line's price by at least this much.
 PRICE_CHANGE_MIN = Decimal('0.01')
 
-# price * quantity, used for the quantity-weighted average of the API prices
-PRICE_X_QTY = ExpressionWrapper(F('price') * F('quantity'), output_field=DecimalField(max_digits=20, decimal_places=4))
+# price * quantity, used for the quantity-weighted average price
+PRICE_X_QTY = ExpressionWrapper(F('net_price') * F('quantity'), output_field=DecimalField(max_digits=20, decimal_places=4))
 
 
 @login_required
@@ -56,7 +57,7 @@ def detailed_purchase_monthly_cost(request):
         page_size = 50
     page_size = max(10, min(page_size, 200))
 
-    # Year dropdown: 2023 up to the current year (newest first); each new year appears by itself.
+    # Year dropdown: LIST_FIRST_YEAR up to the current year (newest first); each new year appears by itself.
     years = list(range(max(date.today().year, DEFAULT_YEAR), LIST_FIRST_YEAR - 1, -1))
     warehouses = [
         w for w in live_lines().values_list('warehouse_code', flat=True).distinct().order_by('warehouse_code') if w
@@ -93,7 +94,7 @@ def detailed_purchase_monthly_cost(request):
     qs = _with_brand(live_lines().select_related('purchaseorder')).filter(
         purchaseorder__posting_date__year=selected_year,
         quantity__gt=0,
-        price__gt=0,
+        net_price__gt=0,
     ).exclude(item_no__isnull=True).exclude(item_no='')
 
     if status in ('O', 'C'):
@@ -137,7 +138,7 @@ def detailed_purchase_monthly_cost(request):
     page_qs = qs.filter(item_no__in=codes)
     monthly = page_qs.annotate(month=ExtractMonth('purchaseorder__posting_date')).values('item_no', 'month').annotate(
         qty=Sum('quantity'), value=Sum(PRICE_X_QTY),
-        min_price=Min('price'), max_price=Max('price'),
+        min_price=Min('net_price'), max_price=Max('net_price'),
         po_count=Count('purchaseorder_id', distinct=True),
     )
     by_item = {}
@@ -147,17 +148,17 @@ def detailed_purchase_monthly_cost(request):
         by_item.setdefault(r['item_no'], {})[r['month']] = r
 
     # PO lines of this page's items, in date order, to count price changes inside each month.
-    # Price = the API `price` of the line, rounded to 2 decimals; a "change" is a difference of at least PRICE_CHANGE_MIN from the previous line.
+    # Price = the line's net_price, rounded to 2 decimals; a "change" is a difference of at least PRICE_CHANGE_MIN from the previous line.
     lines_by_cell = {}
     line_rows = page_qs.values(
         'item_no', 'purchaseorder__posting_date', 'purchaseorder__po_number',
-        'purchaseorder__status', 'line_no', 'quantity', 'price',
+        'purchaseorder__status', 'line_no', 'quantity', 'net_price',
     ).order_by('item_no', 'purchaseorder__posting_date', 'purchaseorder__po_number', 'line_no')
     for ln in line_rows:
         d = ln['purchaseorder__posting_date']
         if not d or not ln['quantity']:
             continue
-        unit = ln['price'].quantize(Decimal('0.01'))
+        unit = ln['net_price'].quantize(Decimal('0.01'))
         lines_by_cell.setdefault((ln['item_no'], d.month), []).append({
             'date': d, 'po': ln['purchaseorder__po_number'], 'status': ln['purchaseorder__status'],
             'qty': ln['quantity'], 'price': unit,

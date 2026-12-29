@@ -13,9 +13,9 @@ from django.contrib.auth.decorators import login_required
 from django.core.paginator import Paginator
 from collections import defaultdict
 
-from django.db.models import Q, Sum, Max, Count, Value, DecimalField, OuterRef, Subquery
+from django.db.models import Q, Sum, Max, Count, Value, DecimalField, ExpressionWrapper, F, OuterRef, Subquery
 from django.db.models import CharField
-from django.db.models.functions import Coalesce
+from django.db.models.functions import Coalesce, NullIf
 from django.http import HttpResponse, JsonResponse
 from django.shortcuts import render, get_object_or_404
 from django.views.decorators.csrf import csrf_exempt
@@ -34,8 +34,8 @@ _ZERO = Value(0, output_field=DecimalField())
 DEFAULT_YEAR = 2026
 # Earliest year always offered in the Year dropdown
 FIRST_YEAR = 2024
-# Earliest year in the Detailed Purchase Analysis list page's Year dropdown
-LIST_FIRST_YEAR = 2023
+# Earliest year in the Year dropdown of the list, Monthly Cost and Import / Local pages
+LIST_FIRST_YEAR = 2022
 # Most PO lines one PDF export may hold (larger ones are slow and can time out)
 PDF_MAX_LINES = 3000
 
@@ -54,11 +54,25 @@ def live_orders():
     return DetailedPurchaseInvoice.objects.exclude(po_number__in=_cancelled_numbers())
 
 
+def _after_invoice_discount(field):
+    """
+    A line figure minus its share of the discount given on the whole invoice. SAP keeps that discount on the
+    document (TotalDiscount) and not in the line, so it is shared over the lines in proportion to their value.
+    """
+    share = F(field) * F('purchaseorder__total_discount') / NullIf(F('purchaseorder__row_total_sum'), _ZERO)
+    return ExpressionWrapper(F(field) - Coalesce(share, _ZERO),
+                             output_field=DecimalField(max_digits=20, decimal_places=6))
+
+
 def live_lines():
-    """PO lines of the orders in live_orders()."""
+    """
+    PO lines of the orders in live_orders(). Use net_total / net_price (after invoice discount) for every
+    value shown; row_total / price are the line figures exactly as SAP sends them.
+    """
     # lines without an item code are service charges (rent, customs duty, freight...), not item purchases
     return (DetailedPurchaseInvoiceItem.objects.exclude(purchaseorder__po_number__in=_cancelled_numbers())
-            .exclude(item_no=''))
+            .exclude(item_no='')
+            .annotate(net_total=_after_invoice_discount('row_total'), net_price=_after_invoice_discount('price')))
 
 
 # condition matching invoice lines only, for "number of invoices" figures
@@ -120,7 +134,7 @@ def _brand_comparison(qs, brand_filter, show_price):
         'closed_po': Count('purchaseorder_id', filter=INVOICES_ONLY & Q(purchaseorder__status='C'), distinct=True),
         'item_count': Count('item_no', distinct=True),
         'qty': Coalesce(Sum('quantity'), _ZERO),
-        'value': Coalesce(Sum('row_total'), _ZERO),
+        'value': Coalesce(Sum('net_total'), _ZERO),
     }
     summary_rows = {r['brand']: r for r in qs.values('brand').annotate(**figures)}
     # qs is already limited to the selected brands. Totalled in the database rather than by adding the
@@ -136,7 +150,7 @@ def _brand_comparison(qs, brand_filter, show_price):
     data = defaultdict(dict)
     grouped = qs.values('brand', 'item_no', 'purchaseorder__po_number').annotate(
         qty=Coalesce(Sum('quantity'), _ZERO),
-        value=Coalesce(Sum('row_total'), _ZERO),
+        value=Coalesce(Sum('net_total'), _ZERO),
         description=Max('description'),
         po_date=Max('purchaseorder__posting_date'),
     )
@@ -277,7 +291,7 @@ def detailed_purchase_analysis_list(request):
     q, status, warehouse = applied['q'], applied['status'], applied['warehouse']
     purchaser_filter, brand_filter = applied['purchaser_filter'], applied['brand_filter']
 
-    totals = qs.aggregate(row_total=Coalesce(Sum('row_total'), _ZERO))
+    totals = qs.aggregate(row_total=Coalesce(Sum('net_total'), _ZERO))
     po_count = qs.filter(INVOICES_ONLY).values('purchaseorder_id').distinct().count()
     line_count = qs.count()
 
@@ -310,7 +324,7 @@ def detailed_purchase_analysis_list(request):
         Items.objects.exclude(item_firm__isnull=True).exclude(item_firm='')
         .values_list('item_firm', flat=True).distinct().order_by('item_firm')
     )
-    # Year dropdown: 2023 up to the current year (newest first); each new year appears by itself.
+    # Year dropdown: LIST_FIRST_YEAR up to the current year (newest first); each new year appears by itself.
     years = list(range(max(date.today().year, DEFAULT_YEAR), LIST_FIRST_YEAR - 1, -1))
     purchaser_scope = {}
     if selected_year:
@@ -399,10 +413,10 @@ def detailed_purchase_analysis_export_pdf(request):
             status=400, content_type='text/plain')
 
     show_price = _user_can_see_price(request)
-    totals = qs.aggregate(row_total=Coalesce(Sum('row_total'), _ZERO))
+    totals = qs.aggregate(row_total=Coalesce(Sum('net_total'), _ZERO))
     summary = f"Invoices: {qs.filter(INVOICES_ONLY).values('purchaseorder_id').distinct().count()} | Items: {line_count}"
     if show_price:
-        summary += f" | Row Total: {totals['row_total']:,.2f}"
+        summary += f" | Row Total: {totals['row_total']:,.2f} (without VAT, after invoice discounts)"
     notes = _filter_notes(applied) + [summary]
 
     response = HttpResponse(content_type='application/pdf')

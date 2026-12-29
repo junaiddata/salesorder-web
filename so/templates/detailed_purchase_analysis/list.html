@@ -241,6 +241,7 @@
         <div class="stat-item"><span class="stat-label">Items:</span><span class="stat-value">{{ line_count }}</span></div>
         {% if show_price %}
         <div class="stat-item"><span class="stat-label">Row Total:</span><span class="stat-value">{{ totals.row_total|floatformat:2 }}</span></div>
+        <div class="stat-item"><span class="stat-label">Values are without VAT, after invoice discounts</span></div>
         {% endif %}
       </div>
     </div>
@@ -372,8 +373,8 @@
               <td>{% if item.warehouse_code %}<span class="badge badge-wh">{{ item.warehouse_code }}</span>{% else %}—{% endif %}</td>
               <td class="num">{{ item.quantity|floatformat:0 }}</td>
               {% if show_price %}
-              <td class="num">{{ item.price|floatformat:2 }}</td>
-              <td class="num">{{ item.row_total|default_if_none:"0"|floatformat:2 }}</td>
+              <td class="num">{{ item.net_price|floatformat:2 }}</td>
+              <td class="num">{{ item.net_total|default_if_none:"0"|floatformat:2 }}</td>
               {% endif %}
             </tr>
             {% empty %}

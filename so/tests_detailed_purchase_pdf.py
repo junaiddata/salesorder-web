@@ -1,3 +1,4 @@
+from decimal import Decimal
 from unittest.mock import patch
 
 from django.contrib.auth.models import User
@@ -94,6 +95,26 @@ class DetailedPurchaseListFilterTests(TestCase):
         # only the selected brands are totalled
         self.assertEqual(self.page(brand=['BrandY'])['summary_columns'][0]['value'], 17)
         self.assertIn('167.00', self.pdf_text(brand=['BrandX', 'BrandY']))
+
+    def test_invoice_discount_is_shared_over_the_lines(self):
+        line = {'Quantity': 10, 'Price': 265, 'LineTotal': 2650}
+        save_detailed_purchaseorders([map_api_purchaseorder({  # 1% off the whole invoice
+            'DocNum': 8, 'DocDate': '2026-06-18', 'DocumentStatus': 'bost_Close', 'TotalDiscount': 53,
+            'DocumentLines': [{**line, 'LineNum': 0, 'ItemCode': 'A1'}, {**line, 'LineNum': 1, 'ItemCode': None}],
+        })])
+        month = {'year': 2026, 'month': ['6']}
+        self.assertEqual(self.total(**month), Decimal('2623.50'))  # the service line keeps its own share
+        context = self.page(brand=['BrandX'], **month)
+        self.assertEqual(context['summary_columns'][0]['value'], Decimal('2623.50'))
+        self.assertEqual(context['rank_rows'][0]['cells'][0]['value'], Decimal('2623.50'))
+        self.assertContains(self.client.get(reverse('detailed_purchase_analysis_list'), {'view': 'lines', **month}), '262.35')
+        self.assertIn('2,623.50', self.pdf_text(view='lines', **month))
+        cost = self.client.get(reverse('detailed_purchase_monthly_cost'), {'year': 2026, 'q': 'A1'})
+        self.assertEqual(cost.context['rows'][0]['months'][5]['last'], Decimal('262.35'))
+        report = self.client.get(reverse('purchase_import_local'), {'year': 2026})
+        june = {r['key']: r['months'][5] for r in report.context['summary']}['all']
+        self.assertEqual(june, Decimal('2623.50'))
+        self.assertContains(self.client.get(reverse('detailed_purchase_analysis_detail', args=['8'])), '-53.00')
 
     def export(self, **params):
         return self.client.get(reverse('detailed_purchase_analysis_export_pdf'), params)

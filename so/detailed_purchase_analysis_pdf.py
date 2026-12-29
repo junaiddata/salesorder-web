@@ -99,7 +99,7 @@ def build_lines_pdf(out, notes, items, show_price):
             _qty(item.quantity),
         ]
         if show_price:
-            row += [_money(item.price), _money(item.row_total)]
+            row += [_money(item.net_price), _money(item.net_total)]
         rows.append(row)
     if rows:
         body = [_table(headers, rows, widths, set(range(9, len(headers))))]

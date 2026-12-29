@@ -2,7 +2,7 @@
 Monthly Purchase Cost - "Import / Local" tab and its settings page.
 
 Import = a purchase line whose brand + supplier pair is saved on the settings page; every other line is
-Local. Value = the PO line total from SAP (without VAT; whole-order discounts are not deducted).
+Local. Value = the invoice line total from SAP minus its share of any whole-invoice discount (without VAT).
 Open and closed orders are both counted, cancelled orders are not.
 """
 import calendar
@@ -48,7 +48,7 @@ def build_report(lines):
         _with_brand(lines)
         .annotate(month=ExtractMonth('purchaseorder__posting_date'))
         .values('month', 'brand', 'purchaseorder__supplier_code')
-        .annotate(value=Sum('row_total'), supplier_name=Max('purchaseorder__supplier_name'))
+        .annotate(value=Sum('net_total'), supplier_name=Max('purchaseorder__supplier_name'))
         .order_by()
     )
     summary = {key: _new_row(key=key, label=label) for key, label in
@@ -150,7 +150,7 @@ def import_local_report(request):
     context.update(report)
     context.update({
         'querystring': params.urlencode(),
-        # 2023 up to the current year (newest first); each new year appears by itself.
+        # LIST_FIRST_YEAR up to the current year (newest first); each new year appears by itself.
         'years': list(range(max(date.today().year, DEFAULT_YEAR), LIST_FIRST_YEAR - 1, -1)),
         'warehouses': [w for w in live_lines().values_list(
             'warehouse_code', flat=True).distinct().order_by('warehouse_code') if w],

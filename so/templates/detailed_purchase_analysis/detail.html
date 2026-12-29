@@ -80,6 +80,14 @@
           <tr><td colspan="9" style="text-align:center;padding:20px;color:var(--text-secondary)">No lines</td></tr>
           {% endfor %}
         </tbody>
+        {% if show_price and po.total_discount %}
+        <tfoot>
+          <tr><td colspan="8" class="num">Lines Total</td><td class="num">{{ po.row_total_sum|floatformat:2 }}</td></tr>
+          <tr><td colspan="8" class="num">Invoice Discount</td><td class="num">{% if is_credit %}{{ po.total_discount|floatformat:2|cut:"-" }}{% else %}-{{ po.total_discount|floatformat:2 }}{% endif %}</td></tr>
+          <tr><td colspan="8" class="num">VAT</td><td class="num">{{ po.vat_sum|default_if_none:"0"|floatformat:2 }}</td></tr>
+          <tr><td colspan="8" class="num"><strong>Document Total</strong></td><td class="num"><strong>{{ po.document_total|floatformat:2 }}</strong></td></tr>
+        </tfoot>
+        {% endif %}
       </table>
     </div>
   </div>
