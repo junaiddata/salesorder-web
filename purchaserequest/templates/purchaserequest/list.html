@@ -1,0 +1,53 @@
+{% extends "purchaserequest/base.html" %}
+{% block body %}
+<div class="sec-head">
+    <h2>{% if approver %}All purchase requests{% else %}My purchase requests{% endif %}
+        {% if approver and waiting %}<span class="chip-x amber">{{ waiting }} waiting for approval</span>{% endif %}</h2>
+    <a class="btn-x btn-primary-x" href="{% url 'purchaserequest:new' %}"><i class="fas fa-plus"></i> New Request</a>
+</div>
+
+<div class="pill-row mb-2">
+    {% for value, label, count in tabs %}
+    <a class="pill {% if status == value %}active{% endif %}" href="?status={{ value }}&amp;q={{ query|urlencode }}">{{ label }}{% if count is not None %} ({{ count }}){% endif %}</a>
+    {% endfor %}
+</div>
+
+<form method="get" class="u-row mb-2">
+    <input type="hidden" name="status" value="{{ status }}">
+    <input class="input-x" type="search" name="q" value="{{ query }}" placeholder="Search number, item, remarks{% if approver %}, user{% endif %}...">
+    <button class="btn-x btn-outline-x">Search</button>
+</form>
+
+<div class="tbl-x-wrap">
+    <table class="tbl-x">
+        <thead><tr><th>Number</th><th>Requester</th><th>Branch</th><th>Department</th><th>Request Date</th><th>Required Date</th><th class="pr-num">Items</th><th class="pr-num">Required Qty</th><th>Status</th></tr></thead>
+        <tbody>
+        {% for pr in page %}
+            <tr>
+                <td><a href="{% url 'purchaserequest:detail' pr.pk %}">{{ pr.number }}</a></td>
+                <td>{{ pr.requester_name }}</td>
+                <td>{{ pr.branch|default:"-" }}</td>
+                <td>{{ pr.department|default:"-" }}</td>
+                <td>{{ pr.created_at|date:"d-M-Y" }}</td>
+                <td>{{ pr.needed_by|date:"d-M-Y" }}</td>
+                <td class="pr-num">{{ pr.line_count }}</td>
+                <td class="pr-num">{{ pr.total_qty|floatformat:"-2"|default:"-" }}</td>
+                <td>{% include "purchaserequest/_status.html" %}</td>
+            </tr>
+        {% empty %}
+            <tr><td colspan="9" class="u-muted">No requests found.</td></tr>
+        {% endfor %}
+        </tbody>
+    </table>
+</div>
+
+{% if page.has_other_pages %}
+<div class="u-spread mt-2">
+    <span class="u-muted">Page {{ page.number }} of {{ page.paginator.num_pages }}</span>
+    <span class="u-row">
+        {% if page.has_previous %}<a class="btn-x sm" href="?status={{ status }}&amp;q={{ query|urlencode }}&amp;page={{ page.previous_page_number }}">Previous</a>{% endif %}
+        {% if page.has_next %}<a class="btn-x sm" href="?status={{ status }}&amp;q={{ query|urlencode }}&amp;page={{ page.next_page_number }}">Next</a>{% endif %}
+    </span>
+</div>
+{% endif %}
+{% endblock %}

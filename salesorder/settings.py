@@ -52,6 +52,7 @@ INSTALLED_APPS = [
     'emailagent',
     'bangladeshpi',
     'quotation',
+    'purchaserequest',
 
     'django.contrib.humanize',
     
@@ -175,7 +176,7 @@ WHATSAPP_PHONE_NUMBER_ID = os.getenv('WHATSAPP_PHONE_NUMBER_ID', '')
 
 # SAP API Configuration
 # On VPS with SSH tunnel: set SAP_API_BASE_HOST=http://localhost:8443
-SAP_API_BASE_HOST = os.getenv('SAP_API_BASE_HOST', 'http://192.168.1.103')
+SAP_API_BASE_HOST = os.getenv('SAP_API_BASE_HOST', 'http://192.168.1.52')
 SAP_API_BASE_URL = f"{SAP_API_BASE_HOST}/IntegrationApi/api/SalesOrder"
 SAP_QUOTATION_API_URL = f"{SAP_API_BASE_HOST}/IntegrationApi/api/SalesQuotations"
 SAP_PURCHASE_ORDER_API_URL = f"{SAP_API_BASE_HOST}/IntegrationApi/api/PurchaseOrder"

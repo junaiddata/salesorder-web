@@ -1,0 +1,52 @@
+{% load static %}<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>{% block title %}Purchase Requests{% endblock %}</title>
+    <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.4.0/css/all.min.css">
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700;800&display=swap" rel="stylesheet">
+    <link rel="stylesheet" href="{% static 'submittal/ui.css' %}">
+    <style>
+        .pr-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); gap: 1rem; }
+        .pr-qty { width: 110px !important; text-align: right; }
+        .pr-num { text-align: right !important; white-space: nowrap; }
+        .pr-new { display: grid; grid-template-columns: minmax(220px, 2fr) 1fr 1fr; gap: .5rem; }
+        .pr-actions { display: flex; gap: .6rem; flex-wrap: wrap; justify-content: flex-end; }
+        .pr-errors { border-left: 4px solid var(--danger); background: var(--danger-50); padding: .8rem 1rem; border-radius: var(--r); }
+        .pr-results { position: absolute; left: 0; right: 0; top: 100%; z-index: 20; max-height: 320px; overflow-y: auto;
+            background: #fff; border: 1px solid var(--line); border-radius: var(--r); box-shadow: var(--sh-lg); }
+        .pr-results button { display: block; width: 100%; text-align: left; background: none; border: 0; cursor: pointer;
+            padding: .6rem .85rem; border-bottom: 1px solid var(--line-soft); font: inherit; font-size: .85rem; }
+        .pr-results button:hover, .pr-results button:focus { background: var(--primary-50); }
+        .pr-results small, .pr-results .note { display: block; color: var(--muted); }
+        .pr-results .note { padding: .6rem .85rem; font-size: .8rem; }
+    </style>
+</head>
+<body>
+    <nav class="app-nav" id="appNav">
+        <div class="app-nav-inner">
+            <a class="app-brand" href="{% url 'purchaserequest:list' %}">
+                <span class="logo"><i class="fas fa-cart-plus"></i></span>
+                <span class="name">Purchase Requests</span>
+            </a>
+            <button type="button" class="app-nav-toggle" aria-label="Menu" onclick="document.getElementById('appNav').classList.toggle('open')"><i class="fas fa-bars"></i></button>
+            <div class="app-nav-links">
+                <a href="{% url 'purchaserequest:list' %}" class="app-nav-link"><i class="fas fa-list"></i> Requests</a>
+                <a href="{% url 'purchaserequest:new' %}" class="app-nav-link"><i class="fas fa-plus-circle"></i> New Request</a>
+            </div>
+            <div class="app-nav-right">
+                <a href="{% url 'home' %}" class="app-nav-ghost"><i class="fas fa-arrow-left"></i> SO Home</a>
+            </div>
+        </div>
+    </nav>
+
+    <main class="u-wrap u-page">
+        {% for msg in messages %}
+        <div class="flash {{ msg.tags }} mb-2">{{ msg }}</div>
+        {% endfor %}
+        {% block body %}{% endblock %}
+    </main>
+    {% block extra_js %}{% endblock %}
+</body>
+</html>

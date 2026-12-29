@@ -31,4 +31,5 @@ urlpatterns = [
     path('emailagent/', include('emailagent.urls')),
     path('bangladesh-pis/', include('bangladeshpi.urls')),
     path('quote-builder/', include('quotation.urls')),
+    path('purchase-requests/', include('purchaserequest.urls')),
 ]+ static(settings.MEDIA_URL, document_root=settings.MEDIA_ROOT)

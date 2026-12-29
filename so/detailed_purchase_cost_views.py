@@ -13,6 +13,7 @@ value are ignored so they cannot drag the average down.
 """
 import calendar
 import json
+from datetime import date
 from decimal import Decimal
 
 from django.contrib.auth.decorators import login_required
@@ -23,7 +24,7 @@ from django.http import HttpResponse
 from django.shortcuts import render
 
 from .detailed_purchase_analysis_views import (
-    DEFAULT_YEAR, FIRST_YEAR, NO_BRAND, NO_BRAND_LABEL, _with_brand, live_lines, live_orders,
+    DEFAULT_YEAR, LIST_FIRST_YEAR, NO_BRAND, NO_BRAND_LABEL, _with_brand, live_lines, live_orders,
 )
 from .detailed_purchase_cost_export import PDF_ROW_LIMIT, pdf_response, xlsx_response
 from .models import Items
@@ -55,11 +56,8 @@ def detailed_purchase_monthly_cost(request):
         page_size = 50
     page_size = max(10, min(page_size, 200))
 
-    years = sorted(
-        {d.year for d in live_orders().exclude(posting_date__isnull=True).dates('posting_date', 'year')}
-        | set(range(FIRST_YEAR, DEFAULT_YEAR + 1)),
-        reverse=True,
-    )
+    # Year dropdown: 2023 up to the current year (newest first); each new year appears by itself.
+    years = list(range(max(date.today().year, DEFAULT_YEAR), LIST_FIRST_YEAR - 1, -1))
     warehouses = [
         w for w in live_lines().values_list('warehouse_code', flat=True).distinct().order_by('warehouse_code') if w
     ]

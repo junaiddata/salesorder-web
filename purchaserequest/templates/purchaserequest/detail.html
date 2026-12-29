@@ -1,0 +1,109 @@
+{% extends "purchaserequest/base.html" %}
+{% block title %}{{ pr.number }}{% endblock %}
+{% block body %}
+<div class="sec-head">
+    <h2>{{ pr.number }} {% include "purchaserequest/_status.html" %}</h2>
+    <div class="pr-actions">
+        {% if can_edit %}<a class="btn-x btn-outline-x" href="{% url 'purchaserequest:edit' pr.pk %}"><i class="fas fa-pen"></i> Edit</a>{% endif %}
+        {% if can_delete %}
+        <form method="post" action="{% url 'purchaserequest:delete' pr.pk %}" onsubmit="return confirm('Delete this draft?')">
+            {% csrf_token %}<button class="btn-x btn-danger-x"><i class="fas fa-trash"></i> Delete</button>
+        </form>
+        {% endif %}
+        {% if can_export %}
+        <a class="btn-x" href="{% url 'purchaserequest:export_pdf' pr.pk %}"><i class="fas fa-file-pdf"></i> PDF</a>
+        <a class="btn-x" href="{% url 'purchaserequest:export_excel' pr.pk %}"><i class="fas fa-file-excel"></i> Excel</a>
+        {% endif %}
+    </div>
+</div>
+
+{% if pr.status == 'rejected' %}<div class="pr-errors mb-2"><strong>Rejected:</strong> {{ pr.reject_reason }}</div>{% endif %}
+
+<div class="card-x pad mb-2">
+    <div class="pr-grid">
+        <div><span class="label-x">Requester</span>{{ pr.requester_name }}</div>
+        <div><span class="label-x">Branch</span>{{ pr.branch|default:"-" }}</div>
+        <div><span class="label-x">Department</span>{{ pr.department|default:"-" }}</div>
+        <div><span class="label-x">Request Date</span>{{ pr.created_at|date:"d-M-Y" }}</div>
+        <div><span class="label-x">Required Date</span>{{ pr.needed_by|date:"d-M-Y" }}</div>
+        {% if pr.decided_by %}
+        <div><span class="label-x">{% if pr.status == 'rejected' %}Rejected by{% else %}Approved by{% endif %}</span>{{ pr.decided_by.username }}, {{ pr.decided_at|date:"d-M-Y H:i" }}</div>
+        {% endif %}
+    </div>
+    {% if pr.remarks %}<div class="mt-2"><span class="label-x">Remarks</span>{{ pr.remarks|linebreaksbr }}</div>{% endif %}
+</div>
+
+<div class="tbl-x-wrap mb-2">
+    <table class="tbl-x">
+        <thead><tr><th>Item code</th><th>Description</th><th>UPC</th><th class="pr-num">Total stock</th><th class="pr-num">DIP stock</th><th class="pr-num">Required Qty</th></tr></thead>
+        <tbody>
+        {% for line in lines %}
+            <tr>
+                <td>{% if line.is_new %}<span class="chip-x amber">NEW</span>{% else %}{{ line.item_code }}{% endif %}</td>
+                <td>{{ line.description }}{% if line.details %}<div class="u-muted">{{ line.details }}</div>{% endif %}</td>
+                <td>{{ line.upc }}</td>
+                <td class="pr-num">{{ line.item.total_available_stock|floatformat:"-2"|default:"-" }}</td>
+                <td class="pr-num">{{ line.item.dip_warehouse_stock|floatformat:"-2"|default:"-" }}</td>
+                <td class="pr-num">
+                    {% if can_decide %}
+                    <input form="decideForm" class="input-x pr-qty" type="number" name="quantity_{{ line.pk }}" value="{{ line.quantity|stringformat:'s' }}" min="0.01" step="0.01" aria-label="Quantity for {{ line.label }}">
+                    {% else %}
+                    {{ line.quantity|floatformat:"-2" }}
+                    {% if line.quantity != line.requested_quantity %}<div class="u-muted">requested {{ line.requested_quantity|floatformat:"-2" }}</div>{% endif %}
+                    {% endif %}
+                </td>
+            </tr>
+        {% endfor %}
+        </tbody>
+    </table>
+</div>
+
+{% if can_decide %}
+<form method="post" action="{% url 'purchaserequest:decide' pr.pk %}" id="decideForm" class="card-x pad">
+    {% csrf_token %}
+    <input type="hidden" name="version" value="{{ pr.updated_at.isoformat }}">
+    <div id="decideButtons">
+        <div class="pr-actions">
+            <button type="button" class="btn-x btn-danger-x" id="showReject"><i class="fas fa-xmark"></i> Reject</button>
+            <button class="btn-x btn-success-x" name="action" value="approve"><i class="fas fa-check"></i> Approve</button>
+        </div>
+    </div>
+    <div id="rejectBox" hidden>
+        <label><span class="label-x">Reason for rejecting *</span>
+            <input class="input-x" type="text" name="reject_reason" id="rejectReason" maxlength="2000"></label>
+        <div class="pr-actions mt-2">
+            <button type="button" class="btn-x" id="cancelReject">Cancel</button>
+            <button class="btn-x btn-danger-x" name="action" value="reject" id="confirmReject"><i class="fas fa-xmark"></i> Confirm reject</button>
+        </div>
+    </div>
+</form>
+<script>
+    // Enter in a box must not approve by accident: only the buttons decide.
+    document.addEventListener('keydown', e => {
+        if (e.key === 'Enter' && e.target.tagName === 'INPUT') e.preventDefault();
+    });
+
+    // The reason box opens only after clicking Reject.
+    (function () {
+        const buttons = document.getElementById('decideButtons');
+        const box = document.getElementById('rejectBox');
+        const reason = document.getElementById('rejectReason');
+        function toggle(rejecting) {
+            buttons.hidden = rejecting;
+            box.hidden = !rejecting;
+            reason.required = rejecting;
+            if (rejecting) reason.focus(); else reason.value = '';
+        }
+        document.getElementById('showReject').addEventListener('click', () => toggle(true));
+        document.getElementById('cancelReject').addEventListener('click', () => toggle(false));
+    })();
+</script>
+{% endif %}
+
+{% if can_order %}
+<form method="post" action="{% url 'purchaserequest:ordered' pr.pk %}" class="card-x pad">
+    {% csrf_token %}
+    <div class="pr-actions"><button class="btn-x btn-primary-x">Mark as ordered</button></div>
+</form>
+{% endif %}
+{% endblock %}

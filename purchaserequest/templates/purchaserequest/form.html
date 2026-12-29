@@ -1,0 +1,165 @@
+{% extends "purchaserequest/base.html" %}
+{% block title %}{% if pr %}Edit {{ pr.number }}{% else %}New Purchase Request{% endif %}{% endblock %}
+{% block body %}
+<div class="sec-head"><h2>{% if pr %}Edit {{ pr.number }}{% else %}New Purchase Request{% endif %}</h2></div>
+
+{% if pr.status == 'rejected' %}<div class="pr-errors mb-2"><strong>Rejected:</strong> {{ pr.reject_reason }}</div>{% endif %}
+{% if errors %}<div class="pr-errors mb-2" role="alert">{% for error in errors %}<div>{{ error }}</div>{% endfor %}</div>{% endif %}
+
+<form method="post" id="prForm" novalidate>
+    {% csrf_token %}
+    <div class="card-x pad mb-2">
+        <div class="pr-grid">
+            {% for field in dropdowns %}
+            <label><span class="label-x">{{ field.label }} *</span>
+                <select class="input-x" name="{{ field.name }}" required>
+                    <option value="">Select {{ field.name }}</option>
+                    {% for value, text in field.options %}<option value="{{ value }}" {% if value == field.value %}selected{% endif %}>{{ text }}</option>{% endfor %}
+                </select></label>
+            {% endfor %}
+            <label><span class="label-x">Required Date *</span>
+                <input class="input-x" type="date" name="needed_by" value="{{ needed_by }}" min="{{ today }}" required></label>
+            <label><span class="label-x">Remarks (why, customer or project)</span>
+                <input class="input-x" type="text" name="remarks" value="{{ remarks }}" maxlength="2000"></label>
+        </div>
+    </div>
+
+    <div class="card-x pad mb-2">
+        <div class="search-x mb-2">
+            <i class="fas fa-search"></i>
+            <input class="input-x" type="search" id="itemSearch" autocomplete="off" placeholder="Add item: search by code, description or UPC...">
+            <div class="pr-results" id="itemResults" hidden></div>
+        </div>
+        <div class="u-row mb-2">
+            <span class="u-muted">Can't find it?</span>
+            <button type="button" class="btn-x sm btn-outline-x" id="addNewItem"><i class="fas fa-plus"></i> Add new item</button>
+        </div>
+        <div class="tbl-x-wrap">
+            <table class="tbl-x">
+                <thead><tr><th>Item code</th><th>Description</th><th>UPC</th><th class="pr-num">Total stock</th><th class="pr-num">DIP stock</th><th>Required Qty *</th><th></th></tr></thead>
+                <tbody id="lines">{% for line in lines %}{% if line.is_new %}{% include "purchaserequest/_new_row.html" %}{% else %}{% include "purchaserequest/_row.html" %}{% endif %}{% endfor %}</tbody>
+            </table>
+        </div>
+        <p class="u-muted" id="noLines">No items added yet.</p>
+    </div>
+
+    <div class="pr-actions">
+        <a class="btn-x" href="{% url 'purchaserequest:list' %}">Cancel</a>
+        <button class="btn-x btn-outline-x" name="action" value="save">{% if pr.status == 'rejected' %}Save{% else %}Save draft{% endif %}</button>
+        <button class="btn-x btn-primary-x" name="action" value="submit"><i class="fas fa-paper-plane"></i> Submit for approval</button>
+    </div>
+</form>
+
+<template id="rowTemplate">{% include "purchaserequest/_row.html" with line=None %}</template>
+<template id="newRowTemplate">{% include "purchaserequest/_new_row.html" with line=None %}</template>
+{% endblock %}
+
+{% block extra_js %}
+<script>
+(function () {
+    const form = document.getElementById('prForm');
+    const search = document.getElementById('itemSearch');
+    const results = document.getElementById('itemResults');
+    const lines = document.getElementById('lines');
+    const template = document.getElementById('rowTemplate');
+    let timer = null, latest = 0;
+
+    function refresh() { document.getElementById('noLines').hidden = lines.rows.length > 0; }
+
+    function note(text) {
+        const div = document.createElement('div');
+        div.className = 'note';
+        div.textContent = text;
+        results.appendChild(div);
+    }
+
+    function addItem(item) {
+        const same = Array.from(lines.rows).find(
+            row => row.querySelector('[data-field="item_code"]')?.textContent === item.item_code);
+        const row = same || template.content.firstElementChild.cloneNode(true);
+        if (!same) {
+            row.querySelector('[name="line_id"]').value = '';
+            row.querySelector('[name="item_id"]').value = item.id;
+            row.querySelectorAll('[data-field]').forEach(cell => {
+                const value = item[cell.dataset.field];
+                cell.textContent = value === null ? '-' : value;
+            });
+            row.querySelector('[name="quantity"]').value = '';
+            lines.appendChild(row);
+        }
+        results.hidden = true;
+        search.value = '';
+        refresh();
+        row.querySelector('[name="quantity"]').focus();
+    }
+
+    // An item that is not in the list: typed by hand, starting with what was searched.
+    function addNewItem() {
+        const row = document.getElementById('newRowTemplate').content.firstElementChild.cloneNode(true);
+        row.querySelector('[name="description"]').value = search.value.trim().slice(0, 100);
+        lines.appendChild(row);
+        clearTimeout(timer);
+        latest++;
+        search.value = '';
+        results.hidden = true;
+        refresh();
+        row.querySelector('[name="description"]').focus();
+    }
+    document.getElementById('addNewItem').addEventListener('click', addNewItem);
+
+    function show(data) {
+        results.replaceChildren();
+        data.results.forEach(item => {
+            const button = document.createElement('button');
+            button.type = 'button';
+            button.textContent = item.description;
+            const small = document.createElement('small');
+            small.textContent = [item.item_code, item.upc, 'Stock: ' + (item.total_stock ?? '-')].filter(Boolean).join(' · ');
+            button.appendChild(small);
+            button.addEventListener('click', () => addItem(item));
+            results.appendChild(button);
+        });
+        if (!data.results.length) note('No matching items.');
+        if (data.total > data.results.length) {
+            note('Showing ' + data.results.length + ' of ' + data.total + '. Type more to narrow the list.');
+        }
+        // The open list covers the button below the search box, so offer it here too.
+        const add = document.createElement('button');
+        add.type = 'button';
+        add.id = 'addFromSearch';
+        add.textContent = '+ Not in the list? Add as a new item';
+        add.addEventListener('click', e => { e.stopPropagation(); addNewItem(); });
+        results.appendChild(add);
+        results.hidden = false;
+    }
+
+    search.addEventListener('input', () => {
+        clearTimeout(timer);
+        const query = search.value.trim();
+        const ticket = ++latest;
+        if (query.length < 2) { results.hidden = true; return; }
+        timer = setTimeout(() => {
+            fetch('{% url "purchaserequest:item_search" %}?q=' + encodeURIComponent(query),
+                  {headers: {'X-Requested-With': 'XMLHttpRequest'}})
+                .then(response => { if (!response.ok) throw new Error(); return response.json(); })
+                .then(data => { if (ticket === latest) show(data); })
+                .catch(() => {
+                    if (ticket !== latest) return;
+                    results.replaceChildren();
+                    note('Search failed. Reload the page and try again.');
+                    results.hidden = false;
+                });
+        }, 250);
+    });
+
+    // Enter must not send the whole form while typing a search or a quantity.
+    form.addEventListener('keydown', e => { if (e.key === 'Enter' && e.target.tagName === 'INPUT') e.preventDefault(); });
+    document.addEventListener('click', e => { if (!e.target.closest('.search-x')) results.hidden = true; });
+    lines.addEventListener('click', e => {
+        const button = e.target.closest('[data-remove]');
+        if (button) { button.closest('tr').remove(); refresh(); }
+    });
+    refresh();
+})();
+</script>
+{% endblock %}

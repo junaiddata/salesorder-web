@@ -34,6 +34,8 @@ _ZERO = Value(0, output_field=DecimalField())
 DEFAULT_YEAR = 2026
 # Earliest year always offered in the Year dropdown
 FIRST_YEAR = 2024
+# Earliest year in the Detailed Purchase Analysis list page's Year dropdown
+LIST_FIRST_YEAR = 2023
 # Most PO lines one PDF export may hold (larger ones are slow and can time out)
 PDF_MAX_LINES = 3000
 
@@ -308,11 +310,8 @@ def detailed_purchase_analysis_list(request):
         Items.objects.exclude(item_firm__isnull=True).exclude(item_firm='')
         .values_list('item_firm', flat=True).distinct().order_by('item_firm')
     )
-    years = sorted(
-        {d.year for d in live_orders().exclude(posting_date__isnull=True).dates('posting_date', 'year')}
-        | set(range(FIRST_YEAR, DEFAULT_YEAR + 1)),
-        reverse=True,
-    )
+    # Year dropdown: 2023 up to the current year (newest first); each new year appears by itself.
+    years = list(range(max(date.today().year, DEFAULT_YEAR), LIST_FIRST_YEAR - 1, -1))
     purchaser_scope = {}
     if selected_year:
         purchaser_scope['posting_date__year'] = selected_year

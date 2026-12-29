@@ -1,0 +1,17 @@
+<tr>
+    <td>
+        <input type="hidden" name="line_id" value="{{ line.line_id }}">
+        <input type="hidden" name="item_id" value="{{ line.item_id }}">
+        <input type="hidden" name="is_new" value="">
+        <input type="hidden" name="description" value="">
+        <input type="hidden" name="brand" value="">
+        <input type="hidden" name="model_number" value="">
+        <span data-field="item_code">{{ line.item_code }}</span>
+    </td>
+    <td data-field="description">{{ line.description }}</td>
+    <td data-field="upc">{{ line.upc }}</td>
+    <td class="pr-num" data-field="total_stock">{{ line.total_stock|floatformat:"-2"|default:"-" }}</td>
+    <td class="pr-num" data-field="dip_stock">{{ line.dip_stock|floatformat:"-2"|default:"-" }}</td>
+    <td><input class="input-x pr-qty" type="number" name="quantity" value="{{ line.quantity|stringformat:'s' }}" min="0.01" step="0.01" required aria-label="Required Qty"></td>
+    <td><button type="button" class="btn-x sm btn-danger-x" data-remove aria-label="Remove item"><i class="fas fa-xmark"></i></button></td>
+</tr>

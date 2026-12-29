@@ -1,0 +1,283 @@
+from django.contrib import messages
+from django.contrib.auth.decorators import login_required
+from django.core.exceptions import PermissionDenied
+from django.core.paginator import Paginator
+from django.db import transaction
+from django.db.models import Count, Q, Sum
+from django.http import HttpResponse, JsonResponse
+from django.shortcuts import get_object_or_404, redirect, render
+from django.utils import timezone
+from django.views.decorators.http import require_GET, require_POST
+
+from .exports import build_excel, build_pdf
+from .forms import HeaderForm, parse_lines, parse_quantity, selectable_items
+from .models import PurchaseRequest, PurchaseRequestItem
+from .permissions import is_approver
+
+SEARCH_LIMIT = 30
+
+
+def _visible_requests(user):
+    """Admins see every request; everyone else only their own."""
+    qs = PurchaseRequest.objects.select_related('requested_by', 'decided_by', 'branch', 'department')
+    return qs if is_approver(user) else qs.filter(requested_by=user)
+
+
+def _get_request(user, pk, lock=False):
+    qs = _visible_requests(user)
+    if lock:
+        # Lock only the request row, so two clicks / two admins cannot both act on it.
+        qs = PurchaseRequest.objects.select_for_update().filter(pk__in=qs.values('pk'))
+    return get_object_or_404(qs, pk=pk)
+
+
+def _with_stock(lines):
+    """Attaches the current stock of each line's item (it is shown, never stored)."""
+    for line in lines:
+        item = line['item']
+        line['total_stock'] = item.total_available_stock if item else None
+        line['dip_stock'] = item.dip_warehouse_stock if item else None
+    return lines
+
+
+@login_required
+@require_GET
+def request_list(request):
+    approver = is_approver(request.user)
+    qs = _visible_requests(request.user)
+
+    counts = dict(qs.order_by().values_list('status').annotate(n=Count('id')))
+    status = request.GET.get('status', '')
+    if status in dict(PurchaseRequest.STATUS_CHOICES):
+        qs = qs.filter(status=status)
+    else:
+        status = ''
+        if approver:
+            qs = qs.exclude(Q(status=PurchaseRequest.DRAFT) & ~Q(requested_by=request.user))
+
+    query = request.GET.get('q', '').strip()
+    if query:
+        match = (Q(lines__item_code__icontains=query) | Q(lines__description__icontains=query)
+                 | Q(lines__brand__icontains=query) | Q(lines__model_number__icontains=query)
+                 | Q(remarks__icontains=query)
+                 | Q(requested_by__username__icontains=query)
+                 | Q(branch__name__icontains=query) | Q(department__name__icontains=query))
+        number = query.upper().rsplit('-', 1)[-1]
+        if number.isdecimal() and len(number) <= 9:
+            match |= Q(pk=int(number))
+        qs = qs.filter(pk__in=qs.filter(match).values('pk'))
+
+    page = Paginator(qs.annotate(line_count=Count('lines'), total_qty=Sum('lines__quantity')).order_by('-id'), 25).get_page(request.GET.get('page'))
+    tabs = [('', 'All', None)] + [(value, label, counts.get(value, 0)) for value, label in PurchaseRequest.STATUS_CHOICES]
+    return render(request, 'purchaserequest/list.html', {
+        'page': page, 'tabs': tabs, 'status': status, 'query': query,
+        'approver': approver, 'waiting': counts.get(PurchaseRequest.SUBMITTED, 0),
+    })
+
+
+@login_required
+@require_GET
+def item_search(request):
+    """Every word typed must match the item code, UPC or description."""
+    terms = request.GET.get('q', '').split()
+    if sum(len(t) for t in terms) < 2:
+        return JsonResponse({'results': [], 'total': 0})
+    qs = selectable_items(request.user)
+    for term in terms:
+        qs = qs.filter(Q(item_code__icontains=term) | Q(item_upvc__icontains=term) | Q(item_description__icontains=term))
+    qs = qs.order_by('item_description', 'item_code')
+
+    def stock(value):
+        return None if value is None else f'{value.normalize():f}'
+
+    results = [{
+        'id': i.pk, 'item_code': i.item_code, 'description': i.item_description, 'upc': i.item_upvc or '',
+        'total_stock': stock(i.total_available_stock), 'dip_stock': stock(i.dip_warehouse_stock),
+    } for i in qs[:SEARCH_LIMIT]]
+    return JsonResponse({'results': results, 'total': qs.count()})
+
+
+@login_required
+def request_form(request, pk=None):
+    """New request, or editing your own draft / rejected request."""
+    pr = None
+    if pk:
+        pr = get_object_or_404(PurchaseRequest, pk=pk, requested_by=request.user)
+        if pr.status not in PurchaseRequest.EDITABLE_STATUSES:
+            messages.error(request, f'{pr.number} can no longer be edited.')
+            return redirect('purchaserequest:detail', pk=pr.pk)
+
+    errors = []
+    if request.method == 'POST':
+        submit = request.POST.get('action') == 'submit'
+        header = HeaderForm(request.POST, instance=pr)
+        with transaction.atomic():
+            if pr:
+                pr = PurchaseRequest.objects.select_for_update().get(pk=pr.pk)
+                if pr.status not in PurchaseRequest.EDITABLE_STATUSES:
+                    messages.error(request, f'{pr.number} can no longer be edited.')
+                    return redirect('purchaserequest:detail', pk=pr.pk)
+            lines, errors = parse_lines(request.POST, request.user, pr)
+            if not header.is_valid():
+                errors = [f'{header.fields[name].label or name.title()}: {message}'
+                          for name, found in header.errors.items() for message in found] + errors
+            if not errors:
+                pr = pr or PurchaseRequest(requested_by=request.user)
+                pr.branch = header.cleaned_data['branch']
+                pr.department = header.cleaned_data['department']
+                pr.needed_by = header.cleaned_data['needed_by']
+                pr.remarks = header.cleaned_data['remarks']
+                if submit:
+                    pr.status = PurchaseRequest.SUBMITTED
+                    pr.submitted_at = timezone.now()
+                    pr.decided_by = pr.decided_at = None
+                    pr.reject_reason = ''
+                pr.save()
+                pr.lines.all().delete()
+                PurchaseRequestItem.objects.bulk_create([PurchaseRequestItem(
+                    request=pr, item=line['item'], item_code=line['item_code'], description=line['description'],
+                    upc=line['upc'], quantity=line['quantity'], requested_quantity=line['quantity'],
+                    is_new=line.get('is_new', False), brand=line.get('brand', ''), model_number=line.get('model_number', ''),
+                ) for line in lines])
+                messages.success(request, f'{pr.number} {"submitted for approval" if submit else "saved"}.')
+                return redirect('purchaserequest:detail', pk=pr.pk)
+        chosen = {name: request.POST.get(name, '') for name in ('branch', 'department')}
+        needed_by = request.POST.get('needed_by', '')
+        remarks = request.POST.get('remarks', '')
+    else:
+        header = HeaderForm(instance=pr)
+        # A new request starts with what this user picked last time.
+        source = pr or PurchaseRequest.objects.filter(requested_by=request.user).order_by('-id').first()
+        chosen = {name: str(getattr(source, f'{name}_id', None) or '') for name in ('branch', 'department')}
+        needed_by = pr.needed_by.isoformat() if pr else ''
+        remarks = pr.remarks if pr else ''
+        lines = [{
+            'line_id': str(line.pk), 'item_id': str(line.item_id or ''), 'item': line.item,
+            'item_code': line.item_code, 'description': line.description, 'upc': line.upc,
+            'quantity': line.quantity,
+            'is_new': line.is_new, 'brand': line.brand, 'model_number': line.model_number,
+        } for line in pr.lines.select_related('item')] if pr else []
+
+    dropdowns = []
+    for name, value in chosen.items():
+        options = [(str(o.pk), o.name) for o in header.fields[name].queryset]
+        if not value and len(options) == 1:
+            value = options[0][0]
+        dropdowns.append({'name': name, 'label': header.fields[name].label, 'value': value, 'options': options})
+
+    return render(request, 'purchaserequest/form.html', {
+        'dropdowns': dropdowns,
+        'pr': pr, 'errors': errors, 'needed_by': needed_by, 'remarks': remarks,
+        'lines': _with_stock(lines), 'today': timezone.localdate().isoformat(),
+    })
+
+
+@login_required
+@require_GET
+def request_detail(request, pk):
+    pr = _get_request(request.user, pk)
+    lines = list(pr.lines.select_related('item'))
+    approver = is_approver(request.user)
+    owner = pr.requested_by_id == request.user.pk
+    return render(request, 'purchaserequest/detail.html', {
+        'pr': pr, 'lines': lines, 'approver': approver,
+        'can_edit': owner and pr.status in PurchaseRequest.EDITABLE_STATUSES,
+        'can_delete': owner and pr.status == PurchaseRequest.DRAFT,
+        'can_decide': approver and pr.status == PurchaseRequest.SUBMITTED,
+        'can_order': approver and pr.status == PurchaseRequest.APPROVED,
+        'can_export': pr.status in (PurchaseRequest.APPROVED, PurchaseRequest.ORDERED),
+    })
+
+
+@login_required
+@require_POST
+@transaction.atomic
+def request_decide(request, pk):
+    """Admin approves (optionally changing quantities) or rejects a submitted request."""
+    if not is_approver(request.user):
+        raise PermissionDenied
+    pr = _get_request(request.user, pk, lock=True)
+    back = redirect('purchaserequest:detail', pk=pr.pk)
+    if pr.status != PurchaseRequest.SUBMITTED:
+        messages.error(request, f'{pr.number} is already {pr.get_status_display().lower()}.')
+        return back
+    # The requester may have changed and resubmitted while the admin had the old page open.
+    if request.POST.get('version') != pr.updated_at.isoformat():
+        messages.error(request, f'{pr.number} changed after you opened it. Check it again.')
+        return back
+
+    action = request.POST.get('action')
+    if action == 'approve':
+        lines = list(pr.lines.all())
+        for line in lines:
+            quantity = parse_quantity(request.POST.get(f'quantity_{line.pk}', ''))
+            if quantity is None:
+                messages.error(request, f'{line.label}: enter a quantity above 0, with up to 2 decimals.')
+                return back
+            line.quantity = quantity
+        PurchaseRequestItem.objects.bulk_update(lines, ['quantity'])
+        pr.status = PurchaseRequest.APPROVED
+    elif action == 'reject':
+        reason = request.POST.get('reject_reason', '').strip()
+        if not reason:
+            messages.error(request, 'Write the reason for rejecting.')
+            return back
+        pr.status = PurchaseRequest.REJECTED
+        pr.reject_reason = reason[:2000]
+    else:
+        return back
+    pr.decided_by = request.user
+    pr.decided_at = timezone.now()
+    pr.save()
+    messages.success(request, f'{pr.number} {pr.get_status_display().lower()}.')
+    return back
+
+
+@login_required
+@require_POST
+@transaction.atomic
+def request_ordered(request, pk):
+    if not is_approver(request.user):
+        raise PermissionDenied
+    pr = _get_request(request.user, pk, lock=True)
+    if pr.status == PurchaseRequest.APPROVED:
+        pr.status = PurchaseRequest.ORDERED
+        pr.ordered_at = timezone.now()
+        pr.save()
+        messages.success(request, f'{pr.number} marked as ordered.')
+    else:
+        messages.error(request, f'{pr.number} is not waiting to be ordered.')
+    return redirect('purchaserequest:detail', pk=pr.pk)
+
+
+@login_required
+@require_POST
+@transaction.atomic
+def request_delete(request, pk):
+    """Only the requester, and only while it is still a draft."""
+    pr = get_object_or_404(PurchaseRequest.objects.select_for_update(), pk=pk, requested_by=request.user)
+    if pr.status != PurchaseRequest.DRAFT:
+        messages.error(request, 'Only a draft can be deleted.')
+        return redirect('purchaserequest:detail', pk=pr.pk)
+    number = pr.number
+    pr.delete()
+    messages.success(request, f'{number} deleted.')
+    return redirect('purchaserequest:list')
+
+
+@login_required
+@require_GET
+def request_export(request, pk, fmt):
+    pr = _get_request(request.user, pk)
+    if pr.status not in (PurchaseRequest.APPROVED, PurchaseRequest.ORDERED):
+        messages.error(request, 'Only an approved request can be downloaded.')
+        return redirect('purchaserequest:detail', pk=pr.pk)
+    if fmt == 'pdf':
+        content, content_type, extension = build_pdf(pr), 'application/pdf', 'pdf'
+    else:
+        content = build_excel(pr)
+        content_type = 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'
+        extension = 'xlsx'
+    response = HttpResponse(content, content_type=content_type)
+    response['Content-Disposition'] = f'attachment; filename="{pr.number}.{extension}"'
+    return response
