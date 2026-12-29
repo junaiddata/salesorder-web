@@ -6,6 +6,7 @@ Local. Value = the PO line total from SAP (without VAT; whole-order discounts ar
 Open and closed orders are both counted, cancelled orders are not.
 """
 import calendar
+from datetime import date
 from decimal import Decimal
 
 from django.contrib import messages
@@ -21,7 +22,7 @@ from django.urls import reverse
 from django.utils.http import urlencode
 
 from .detailed_purchase_analysis_views import (
-    DEFAULT_YEAR, FIRST_YEAR, INVOICES_ONLY, NO_BRAND_LABEL, _with_brand, live_lines, live_orders,
+    DEFAULT_YEAR, INVOICES_ONLY, LIST_FIRST_YEAR, NO_BRAND_LABEL, _with_brand, live_lines, live_orders,
 )
 from .models import ImportBrandSupplier, Items
 from .purchase_import_local_export import pdf_response, popup_pdf_response, popup_xlsx_response, xlsx_response
@@ -149,11 +150,8 @@ def import_local_report(request):
     context.update(report)
     context.update({
         'querystring': params.urlencode(),
-        'years': sorted(
-            {d.year for d in live_orders().exclude(posting_date__isnull=True).dates('posting_date', 'year')}
-            | set(range(FIRST_YEAR, DEFAULT_YEAR + 1)),
-            reverse=True,
-        ),
+        # 2023 up to the current year (newest first); each new year appears by itself.
+        'years': list(range(max(date.today().year, DEFAULT_YEAR), LIST_FIRST_YEAR - 1, -1)),
         'warehouses': [w for w in live_lines().values_list(
             'warehouse_code', flat=True).distinct().order_by('warehouse_code') if w],
         'purchasers': [p for p in live_orders().filter(posting_date__year=selected_year)
