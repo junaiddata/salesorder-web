@@ -312,6 +312,8 @@ urlpatterns += [
     path('saparcreditmemos/sync-api/', sap_salesorder_views.sync_arcreditmemos_from_api, name='sync_arcreditmemos_api'),
     path('saparcreditmemos/sync-api-receive/', sap_salesorder_views.sync_arcreditmemos_api_receive, name='sync_arcreditmemos_api_receive'),
     path('saparcreditmemos/', sap_salesorder_views.arcreditmemo_list, name='arcreditmemo_list'),
+    path('saparcreditmemos/export-excel/', sap_salesorder_views.export_arcreditmemo_list_excel, name='export_arcreditmemo_list_excel'),
+    path('saparcreditmemos/export-pdf/', sap_salesorder_views.export_arcreditmemo_list_pdf, name='export_arcreditmemo_list_pdf'),
     path('saparcreditmemos/<str:credit_memo_number>/export/', sap_salesorder_views.export_sap_ar_creditmemo_pdf, name='export_sap_ar_creditmemo_pdf'),
     path('saparcreditmemos/<str:credit_memo_number>/', sap_salesorder_views.arcreditmemo_detail, name='arcreditmemo_detail'),
     

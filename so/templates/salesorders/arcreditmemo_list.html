@@ -464,6 +464,12 @@
         <p>View and manage your SAP AR credit memos</p>
       </div>
       <div class="header-actions">
+        <a class="btn btn-primary" href="{% url 'export_arcreditmemo_list_excel' %}?{{ request.GET.urlencode }}">
+          Export Excel
+        </a>
+        <a class="btn btn-primary" href="{% url 'export_arcreditmemo_list_pdf' %}?{{ request.GET.urlencode }}">
+          Export PDF
+        </a>
         {% if user.role.role == 'Salesman' %}
           <a class="btn btn-secondary" href="{% url 'sales_home' %}">Home</a>
         {% else %}

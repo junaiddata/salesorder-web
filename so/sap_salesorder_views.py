@@ -7465,8 +7465,11 @@ def arinvoice_detail(request, invoice_number):
 # =====================
 # AR Credit Memo: List
 # =====================
-@login_required
-def arcreditmemo_list(request):
+def _arcreditmemo_filtered_qs(request):
+    """
+    Credit memos the user may see, with the list page's GET filters applied.
+    Shared by the list and its Excel / PDF exports so they cannot drift apart.
+    """
     # Scope by logged-in user
     qs = SAPARCreditMemo.objects.all()
     
@@ -7555,7 +7558,23 @@ def arcreditmemo_list(request):
         qs = qs.filter(posting_date__gte=start_date)
     if end_date:
         qs = qs.filter(posting_date__lte=end_date)
-    
+
+    return qs
+
+
+@login_required
+def arcreditmemo_list(request):
+    qs = _arcreditmemo_filtered_qs(request)
+
+    # Echoed back into the filter form
+    q = request.GET.get('q', '').strip()
+    salesmen_filter = request.GET.getlist('salesman')
+    cancel_status_filter = request.GET.get('cancel_status', '').strip()
+    store_filter = request.GET.get('store', '').strip()
+    start = request.GET.get('start', '').strip()
+    end = request.GET.get('end', '').strip()
+    total_range = request.GET.get('total', '').strip()
+
     # Calculate totals
     grand_total_agg = qs.aggregate(
         total=Coalesce(Sum('doc_total'), Value(0, output_field=DecimalField())),
@@ -7606,6 +7625,176 @@ def arcreditmemo_list(request):
             'total': total_range,
         }
     })
+
+
+_CREDIT_MEMO_STATUS_LABELS = {'csNo': 'Active', 'csYes': 'Cancelled', 'csCancellation': 'Cancellation'}
+
+
+@login_required
+def export_arcreditmemo_list_excel(request):
+    """Excel export of the filtered AR credit memo list (same GET filters as the page)."""
+    from openpyxl import Workbook
+    from openpyxl.styles import Font, PatternFill, Alignment
+
+    qs = _arcreditmemo_filtered_qs(request).order_by('-posting_date', '-credit_memo_number')
+
+    columns = [
+        ('Date', 12), ('Credit Memo Number', 20), ('Customer', 45), ('Customer Code', 16),
+        ('Salesman', 28), ('BP Reference', 24), ('Total (with VAT)', 18),
+        ('Total (without VAT)', 20), ('VAT Amount', 14), ('Cancel Status', 15),
+        ('VAT Number', 20), ('Due Date', 12),
+    ]
+
+    wb = Workbook()
+    ws = wb.active
+    ws.title = 'AR Credit Memos'
+    ws.append([name for name, _width in columns])
+
+    for cm in qs.iterator():
+        ws.append([_excel_safe(value) for value in (
+            cm.posting_date,
+            cm.credit_memo_number,
+            cm.customer_name or '',
+            cm.customer_code or '',
+            cm.salesman_name or '',
+            cm.bp_reference_no or '',
+            float(cm.doc_total or 0),
+            float(cm.doc_total_without_vat or 0),
+            float(cm.vat_sum or 0),
+            _CREDIT_MEMO_STATUS_LABELS.get(cm.cancel_status, cm.cancel_status or ''),
+            cm.vat_number or '',
+            cm.doc_due_date,
+        )])
+        for cell in ws[ws.max_row]:
+            if cell.data_type == 'f':
+                cell.data_type = 's'  # SAP text starting with "=" must never run as a formula
+        for index in (1, 12):
+            ws.cell(ws.max_row, index).number_format = 'yyyy-mm-dd'
+        for index in (7, 8, 9):
+            ws.cell(ws.max_row, index).number_format = '#,##0.00'
+
+    header_fill = PatternFill(start_color='366092', end_color='366092', fill_type='solid')
+    for cell, (_name, width) in zip(ws[1], columns):
+        cell.fill = header_fill
+        cell.font = Font(bold=True, color='FFFFFF', size=11)
+        cell.alignment = Alignment(horizontal='center', vertical='center')
+        ws.column_dimensions[cell.column_letter].width = width
+    ws.row_dimensions[1].height = 20
+    ws.freeze_panes = 'A2'
+
+    output = BytesIO()
+    wb.save(output)
+    response = HttpResponse(
+        output.getvalue(),
+        content_type='application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+    )
+    filename = f"AR_Credit_Memos_{datetime.now().strftime('%Y%m%d_%H%M%S')}.xlsx"
+    response['Content-Disposition'] = f'attachment; filename="{filename}"'
+    return response
+
+
+@login_required
+def export_arcreditmemo_list_pdf(request):
+    """PDF export of the filtered AR credit memo list (same GET filters as the page)."""
+    MAX_ROWS = 2500
+
+    qs = _arcreditmemo_filtered_qs(request).order_by('-posting_date', '-credit_memo_number')
+    total_matching = qs.count()
+    rows = list(qs[:MAX_ROWS])
+
+    dark_blue = HexColor("#1E3A5F")
+    base = getSampleStyleSheet()["Normal"]
+    company_style = ParagraphStyle("CmCompany", parent=base, fontName="Helvetica-Bold", fontSize=9, textColor=dark_blue, leading=11)
+    title_style = ParagraphStyle("CmTitle", parent=base, fontName="Helvetica-Bold", fontSize=12, textColor=dark_blue, alignment=TA_RIGHT, leading=15)
+    cell_style = ParagraphStyle("CmCell", parent=base, fontName="Helvetica", fontSize=7, leading=9)
+    cell_right = ParagraphStyle("CmCellRight", parent=cell_style, alignment=TA_RIGHT)
+    head_style = ParagraphStyle("CmHead", parent=cell_style, fontName="Helvetica-Bold")
+    head_right = ParagraphStyle("CmHeadRight", parent=head_style, alignment=TA_RIGHT)
+
+    pagesize = landscape(A4)
+    margin = 0.4 * inch
+    available_width = pagesize[0] - 2 * margin
+    buffer = BytesIO()
+    doc = SimpleDocTemplate(
+        buffer, pagesize=pagesize, title="AR Credit Memos",
+        leftMargin=margin, rightMargin=margin, topMargin=margin, bottomMargin=0.5 * inch,
+    )
+
+    def on_page(canvas, doc):
+        canvas.saveState()
+        canvas.setFont("Helvetica", 8)
+        canvas.setFillColor(HexColor("#808080"))
+        canvas.drawRightString(pagesize[0] - margin, 0.25 * inch, f"Page {canvas.getPageNumber()}")
+        canvas.restoreState()
+
+    header = Table(
+        [[
+            Paragraph("Junaid Sanitary &amp; Electrical Materials Trading (L.L.C)", company_style),
+            Paragraph("AR CREDIT MEMOS", title_style),
+        ]],
+        colWidths=[available_width * 0.6, available_width * 0.4],
+    )
+    header.setStyle(TableStyle([
+        ("VALIGN", (0, 0), (-1, -1), "MIDDLE"),
+        ("LEFTPADDING", (0, 0), (-1, -1), 0),
+        ("RIGHTPADDING", (0, 0), (-1, -1), 0),
+        ("LINEBELOW", (0, 0), (-1, -1), 1, dark_blue),
+        ("BOTTOMPADDING", (0, 0), (-1, -1), 8),
+    ]))
+
+    info = f"Generated {datetime.now().strftime('%d/%m/%Y %H:%M')} &nbsp;|&nbsp; Credit memos: {len(rows)} of {total_matching}"
+    if total_matching > MAX_ROWS:
+        info += f' &nbsp;|&nbsp; <font color="#C0392B"><b>Limited to {MAX_ROWS} rows; narrow the filters to see the rest.</b></font>'
+    elements = [header, Spacer(1, 0.08 * inch), Paragraph(info, cell_style), Spacer(1, 0.1 * inch)]
+
+    headings = ["Date", "Credit Memo", "Customer", "Salesman", "BP Ref.", "Status"]
+    amount_headings = ["Total incl VAT", "Total w/o VAT", "VAT"]
+    table_rows = [
+        [Paragraph(h, head_style) for h in headings] + [Paragraph(h, head_right) for h in amount_headings]
+    ]
+
+    sums = [Decimal("0"), Decimal("0"), Decimal("0")]
+    for cm in rows:
+        amounts = [cm.doc_total or Decimal("0"), cm.doc_total_without_vat or Decimal("0"), cm.vat_sum or Decimal("0")]
+        sums = [total + amount for total, amount in zip(sums, amounts)]
+        texts = [
+            cm.posting_date.strftime("%d/%m/%Y") if cm.posting_date else "-",
+            cm.credit_memo_number,
+            cm.customer_name or "-",
+            cm.salesman_name or "-",
+            cm.bp_reference_no or "-",
+            _CREDIT_MEMO_STATUS_LABELS.get(cm.cancel_status, cm.cancel_status or "-"),
+        ]
+        table_rows.append(
+            [Paragraph(html_escape(str(t)), cell_style) for t in texts]
+            + [Paragraph(f"{a:,.2f}", cell_right) for a in amounts]
+        )
+
+    table_rows.append(
+        [Paragraph("Totals (this PDF)", head_style)] + [""] * 5
+        + [Paragraph(f"{total:,.2f}", head_right) for total in sums]
+    )
+
+    widths = [0.65, 0.8, 2.2, 1.3, 0.95, 0.75, 0.9, 0.9, 0.7]
+    scale = available_width / (sum(widths) * inch)
+    table = Table(table_rows, colWidths=[w * inch * scale for w in widths], repeatRows=1)
+    table.setStyle(TableStyle([
+        ("BACKGROUND", (0, 0), (-1, 0), HexColor("#F5F5F5")),
+        ("BACKGROUND", (0, -1), (-1, -1), HexColor("#F5F5F5")),
+        ("SPAN", (0, -1), (5, -1)),
+        ("VALIGN", (0, 0), (-1, -1), "MIDDLE"),
+        ("LINEBELOW", (0, 0), (-1, 0), 1, HexColor("#CCCCCC")),
+        ("LINEBELOW", (0, 1), (-1, -1), 0.5, HexColor("#EEEEEE")),
+        ("LEFTPADDING", (0, 0), (-1, -1), 3),
+        ("RIGHTPADDING", (0, 0), (-1, -1), 3),
+    ]))
+    elements.append(table)
+
+    doc.build(elements, onFirstPage=on_page, onLaterPages=on_page)
+    response = HttpResponse(buffer.getvalue(), content_type='application/pdf')
+    filename = f"AR_Credit_Memos_{datetime.now().strftime('%Y%m%d_%H%M%S')}.pdf"
+    response['Content-Disposition'] = f'attachment; filename="{filename}"'
+    return response
 
 
 @login_required
