@@ -1,0 +1,55 @@
+{% extends "purchaserequest/base.html" %}
+{% block title %}Send {{ pr.number }}{% endblock %}
+{% block body %}
+<div class="sec-head">
+    <h2>Send {{ pr.number }} to suppliers</h2>
+    <a class="btn-x" href="{% url 'purchaserequest:detail' pr.pk %}"><i class="fas fa-arrow-left"></i> Back</a>
+</div>
+
+{% if not configured %}<div class="pr-errors mb-2">Email is not set up yet. You can preview the PDF, but not send it.</div>{% endif %}
+
+{% for card in cards %}
+<form method="post" class="card-x pad mb-2" data-send>
+    {% csrf_token %}
+    <input type="hidden" name="supplier" value="{{ card.key }}">
+    <input type="hidden" name="count" value="{{ card.count }}">
+    {% if card.errors %}<div class="pr-errors mb-2" role="alert">{% for error in card.errors %}<div>{{ error }}</div>{% endfor %}</div>{% endif %}
+    <h3>{% if card.named %}{{ card.name }}{% else %}Items without a supplier{% endif %}</h3>
+    <div class="u-muted mb-2">{% for line in card.lines %}<div>{{ line.description }} x {{ line.quantity|floatformat:"-2" }}</div>{% endfor %}</div>
+    {% if card.last %}<div class="chip-x amber mb-2">Already sent {{ card.count }} time{{ card.count|pluralize }}, last to {{ card.last.to }}</div>{% endif %}
+    <div class="pr-grid">
+        {% if not card.named %}<label><span class="label-x">Supplier name *</span>
+            <input class="input-x" type="text" name="name" value="{{ card.name }}" maxlength="255" required></label>{% endif %}
+        <label><span class="label-x">To *</span>
+            <input class="input-x" type="text" name="to" value="{{ card.to }}" maxlength="500" placeholder="supplier@example.com" required></label>
+        <label><span class="label-x">CC</span>
+            <input class="input-x" type="text" name="cc" value="{{ card.cc }}" maxlength="500"></label>
+    </div>
+    <label class="mt-2"><span class="label-x">Subject *</span>
+        <input class="input-x" type="text" name="subject" value="{{ card.subject }}" maxlength="200" required></label>
+    <label class="mt-2"><span class="label-x">Message *</span>
+        <textarea class="input-x" name="message" rows="6" required>{{ card.message }}</textarea></label>
+    <div class="pr-actions mt-2">
+        <button class="btn-x btn-outline-x" name="action" value="preview" formtarget="_blank" formnovalidate><i class="fas fa-file-pdf"></i> Preview PDF</button>
+        <button class="btn-x btn-primary-x" name="action" value="send" {% if not configured %}disabled{% endif %}><i class="fas fa-paper-plane"></i> Send mail</button>
+    </div>
+</form>
+{% endfor %}
+
+{% include "purchaserequest/_emails.html" with emails=history %}
+{% endblock %}
+
+{% block extra_js %}
+<script>
+    // Enter must not send by accident, and sending asks once.
+    document.querySelectorAll('[data-send]').forEach(form => {
+        form.addEventListener('keydown', e => { if (e.key === 'Enter' && e.target.tagName === 'INPUT') e.preventDefault(); });
+        form.addEventListener('submit', e => {
+            if (e.submitter && e.submitter.value !== 'send') return;
+            if (!confirm('Send this email to ' + form.elements.to.value + '?')) { e.preventDefault(); return; }
+            // After the form data is taken, so the button's value is still posted.
+            setTimeout(() => { e.submitter.disabled = true; });
+        });
+    });
+</script>
+{% endblock %}

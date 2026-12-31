@@ -1610,6 +1610,13 @@ def export_sales_order_to_excel(request, order_id):
     wb.save(response)
     return response
 
+def _no_role_home(user):
+    """Purchase request approvers may have no role, and the home page is for Admins only."""
+    if not getattr(user, 'role', None) and user.approval_levels.exists():
+        return 'purchaserequest:list'
+    return 'home'
+
+
 def login_view(request):
     if request.user.is_authenticated:
         # Redirect based on user role and company
@@ -1624,7 +1631,7 @@ def login_view(request):
                 if company == 'Alabama':
                     return redirect('alabama:home')
                 return redirect('home')
-        return redirect('home')
+        return redirect(_no_role_home(request.user))
     
     # Your normal login logic here
     if request.method == 'POST':
@@ -1645,7 +1652,7 @@ def login_view(request):
                     if company == 'Alabama':
                         return redirect('alabama:home')
                     return redirect('home')
-            return redirect('home')
+            return redirect(_no_role_home(request.user))
         else:
             # Invalid login, show error
             return render(request, 'so/login.html', {'error': 'Invalid credentials'})

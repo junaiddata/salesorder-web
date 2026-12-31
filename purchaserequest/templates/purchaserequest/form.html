@@ -19,8 +19,18 @@
             {% endfor %}
             <label><span class="label-x">Required Date *</span>
                 <input class="input-x" type="date" name="needed_by" value="{{ needed_by }}" min="{{ today }}" required></label>
-            <label><span class="label-x">Remarks (why, customer or project)</span>
+            <label><span class="label-x">Remarks (Project / Trading)</span>
                 <input class="input-x" type="text" name="remarks" value="{{ remarks }}" maxlength="2000"></label>
+        </div>
+        <div class="mt-2">
+            <span class="label-x">Payment Terms</span>
+            {% for name, label, ticked, note in payment %}
+            <div class="pr-pay">
+                <label><input type="checkbox" name="{{ name }}" data-pay {% if ticked %}checked{% endif %}> {{ label }}</label>
+                <input class="input-x" type="text" name="{{ name }}_note" value="{{ note }}" maxlength="200"
+                       placeholder="{{ label }} description *" aria-label="{{ label }} description" {% if not ticked %}hidden{% endif %}>
+            </div>
+            {% endfor %}
         </div>
     </div>
 
@@ -33,25 +43,40 @@
         <div class="u-row mb-2">
             <span class="u-muted">Can't find it?</span>
             <button type="button" class="btn-x sm btn-outline-x" id="addNewItem"><i class="fas fa-plus"></i> Add new item</button>
+            <button type="button" class="btn-x sm btn-outline-x" id="browseBrands"><i class="fas fa-list"></i> Browse by brand</button>
+        </div>
+        <div class="u-row mb-2" id="typeAllRow" hidden>
+            <label class="u-muted" for="typeAll">Set item type for all</label>
+            <select class="input-x pr-type-all" id="typeAll">
+                <option value="">Select</option>
+                <option value="regular">Regular</option>
+                <option value="special">Special</option>
+            </select>
         </div>
         <div class="tbl-x-wrap">
             <table class="tbl-x">
-                <thead><tr><th>Item code</th><th>Description</th><th>UPC</th><th class="pr-num">Total stock</th><th class="pr-num">DIP stock</th><th>Required Qty *</th><th></th></tr></thead>
+                <thead><tr><th>Item code</th><th>Description</th><th>UPC</th><th class="pr-num">Total stock</th><th class="pr-num">DIP stock</th><th>Item Type *</th><th>Supplier</th><th>Required Qty *</th><th></th></tr></thead>
                 <tbody id="lines">{% for line in lines %}{% if line.is_new %}{% include "purchaserequest/_new_row.html" %}{% else %}{% include "purchaserequest/_row.html" %}{% endif %}{% endfor %}</tbody>
             </table>
         </div>
+        <datalist id="supplierNames">{% for name in suppliers %}<option value="{{ name }}"></option>{% endfor %}</datalist>
         <p class="u-muted" id="noLines">No items added yet.</p>
     </div>
 
     <div class="pr-actions">
         <a class="btn-x" href="{% url 'purchaserequest:list' %}">Cancel</a>
+        {% if pr.status == 'submitted' %}
+        <button class="btn-x btn-primary-x" name="action" value="save">Save changes</button>
+        {% else %}
         <button class="btn-x btn-outline-x" name="action" value="save">{% if pr.status == 'rejected' %}Save{% else %}Save draft{% endif %}</button>
         <button class="btn-x btn-primary-x" name="action" value="submit"><i class="fas fa-paper-plane"></i> Submit for approval</button>
+        {% endif %}
     </div>
 </form>
 
 <template id="rowTemplate">{% include "purchaserequest/_row.html" with line=None %}</template>
 <template id="newRowTemplate">{% include "purchaserequest/_new_row.html" with line=None %}</template>
+{% include "purchaserequest/_brand_picker.html" %}
 {% endblock %}
 
 {% block extra_js %}
@@ -64,7 +89,23 @@
     const template = document.getElementById('rowTemplate');
     let timer = null, latest = 0;
 
-    function refresh() { document.getElementById('noLines').hidden = lines.rows.length > 0; }
+    const maxLines = {{ max_lines }};
+    const typeAll = document.getElementById('typeAll');
+
+    function refresh() {
+        document.getElementById('noLines').hidden = lines.rows.length > 0;
+        document.getElementById('typeAllRow').hidden = lines.rows.length < 2;
+    }
+    function full() {
+        if (lines.rows.length < maxLines) return false;
+        alert('A request can have up to ' + maxLines + ' items.');
+        return true;
+    }
+    // Applies once to the rows there now, then goes back to "Select" so it never looks as if new rows have it.
+    typeAll.addEventListener('change', () => {
+        if (typeAll.value) lines.querySelectorAll('[name="item_type"]').forEach(select => { select.value = typeAll.value; });
+        typeAll.value = '';
+    });
 
     function note(text) {
         const div = document.createElement('div');
@@ -73,9 +114,10 @@
         results.appendChild(div);
     }
 
-    function addItem(item) {
+    function addItem(item, quiet) {
         const same = Array.from(lines.rows).find(
             row => row.querySelector('[data-field="item_code"]')?.textContent === item.item_code);
+        if (!same && !quiet && full()) return;
         const row = same || template.content.firstElementChild.cloneNode(true);
         if (!same) {
             row.querySelector('[name="line_id"]').value = '';
@@ -90,11 +132,25 @@
         results.hidden = true;
         search.value = '';
         refresh();
-        row.querySelector('[name="quantity"]').focus();
+        if (!quiet) row.querySelector('[name="quantity"]').focus();
+        return row;
     }
+
+    // Items ticked in "Browse by brand". Nothing is added if they do not all fit.
+    document.addEventListener('pr:add-items', event => {
+        const have = new Set(Array.from(lines.querySelectorAll('[data-field="item_code"]'), cell => cell.textContent));
+        const fresh = event.detail.items.filter(item => !have.has(item.item_code));
+        event.detail.max = maxLines;
+        event.detail.left = Math.max(0, lines.rows.length + fresh.length - maxLines);
+        if (event.detail.left) return;
+        const rows = fresh.map(item => addItem(item, true));
+        // After the popup has closed and returned the focus.
+        if (rows.length) setTimeout(() => rows[0].querySelector('[name="quantity"]').focus());
+    });
 
     // An item that is not in the list: typed by hand, starting with what was searched.
     function addNewItem() {
+        if (full()) return;
         const row = document.getElementById('newRowTemplate').content.firstElementChild.cloneNode(true);
         row.querySelector('[name="description"]').value = search.value.trim().slice(0, 100);
         lines.appendChild(row);
@@ -158,6 +214,13 @@
     lines.addEventListener('click', e => {
         const button = e.target.closest('[data-remove]');
         if (button) { button.closest('tr').remove(); refresh(); }
+    });
+    // A payment term's description box shows only while it is ticked.
+    form.querySelectorAll('[data-pay]').forEach(box => {
+        const note = form.elements[box.name + '_note'];
+        const toggle = () => { note.hidden = !box.checked; };
+        box.addEventListener('change', () => { toggle(); if (box.checked) note.focus(); });
+        toggle();    // the browser may restore ticks after going back
     });
     refresh();
 })();

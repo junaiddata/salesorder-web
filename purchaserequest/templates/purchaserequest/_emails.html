@@ -1,0 +1,18 @@
+{% if emails %}
+<div class="tbl-x-wrap mb-2">
+    <table class="tbl-x">
+        <thead><tr><th>Sent to supplier</th><th>Email</th><th>By</th><th>Date</th><th>Result</th></tr></thead>
+        <tbody>
+        {% for email in emails %}
+            <tr>
+                <td>{{ email.supplier }}</td>
+                <td>{{ email.to }}{% if email.cc %}<div class="u-muted">CC {{ email.cc }}</div>{% endif %}</td>
+                <td>{{ email.user.username }}</td>
+                <td>{{ email.created_at|date:"d-M-Y H:i" }}</td>
+                <td><span class="chip-x {% if email.status == 'sent' %}green{% elif email.status == 'failed' %}red{% else %}amber{% endif %}">{{ email.get_status_display }}</span></td>
+            </tr>
+        {% endfor %}
+        </tbody>
+    </table>
+</div>
+{% endif %}

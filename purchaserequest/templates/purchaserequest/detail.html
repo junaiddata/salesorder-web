@@ -6,9 +6,14 @@
     <div class="pr-actions">
         {% if can_edit %}<a class="btn-x btn-outline-x" href="{% url 'purchaserequest:edit' pr.pk %}"><i class="fas fa-pen"></i> Edit</a>{% endif %}
         {% if can_delete %}
-        <form method="post" action="{% url 'purchaserequest:delete' pr.pk %}" onsubmit="return confirm('Delete this draft?')">
+        <form method="post" action="{% url 'purchaserequest:delete' pr.pk %}" onsubmit="return confirm('Delete {{ pr.number }}? This cannot be undone.')">
             {% csrf_token %}<button class="btn-x btn-danger-x"><i class="fas fa-trash"></i> Delete</button>
         </form>
+        {% endif %}
+        {% if pr.can_be_sent %}
+        <a class="btn-x btn-primary-x" href="{% url 'purchaserequest:send' pr.pk %}"><i class="fas fa-paper-plane"></i> Send mail</a>
+        {% else %}
+        <button type="button" class="btn-x" disabled title="Available after approval"><i class="fas fa-paper-plane"></i> Send mail (after approval)</button>
         {% endif %}
         {% if can_export %}
         <a class="btn-x" href="{% url 'purchaserequest:export_pdf' pr.pk %}"><i class="fas fa-file-pdf"></i> PDF</a>
@@ -31,11 +36,12 @@
         {% endif %}
     </div>
     {% if pr.remarks %}<div class="mt-2"><span class="label-x">Remarks</span>{{ pr.remarks|linebreaksbr }}</div>{% endif %}
+    {% if pr.payment_terms %}<div class="mt-2"><span class="label-x">Payment Terms</span>{% for label, note in pr.payment_terms %}<div><strong>{{ label }}:</strong> {{ note }}</div>{% endfor %}</div>{% endif %}
 </div>
 
 <div class="tbl-x-wrap mb-2">
     <table class="tbl-x">
-        <thead><tr><th>Item code</th><th>Description</th><th>UPC</th><th class="pr-num">Total stock</th><th class="pr-num">DIP stock</th><th class="pr-num">Required Qty</th></tr></thead>
+        <thead><tr><th>Item code</th><th>Description</th><th>UPC</th><th class="pr-num">Total stock</th><th class="pr-num">DIP stock</th><th>Item Type</th><th>Supplier</th><th class="pr-num">Required Qty</th></tr></thead>
         <tbody>
         {% for line in lines %}
             <tr>
@@ -44,6 +50,8 @@
                 <td>{{ line.upc }}</td>
                 <td class="pr-num">{{ line.item.total_available_stock|floatformat:"-2"|default:"-" }}</td>
                 <td class="pr-num">{{ line.item.dip_warehouse_stock|floatformat:"-2"|default:"-" }}</td>
+                <td>{{ line.get_item_type_display|default:"-" }}</td>
+                <td>{{ line.supplier|default:"-" }}</td>
                 <td class="pr-num">
                     {% if can_decide %}
                     <input form="decideForm" class="input-x pr-qty" type="number" name="quantity_{{ line.pk }}" value="{{ line.quantity|stringformat:'s' }}" min="0.01" step="0.01" aria-label="Quantity for {{ line.label }}">
@@ -57,6 +65,27 @@
         </tbody>
     </table>
 </div>
+
+{% if actions %}
+<div class="tbl-x-wrap mb-2">
+    <table class="tbl-x">
+        <thead><tr><th>Level</th><th>Decision</th><th>By</th><th>Date</th><th>Reason / changes</th></tr></thead>
+        <tbody>
+        {% for action in actions %}
+            <tr>
+                <td>{{ action.level_name }}</td>
+                <td><span class="chip-x {% if action.approved %}green{% else %}red{% endif %}">{% if action.approved %}Approved{% else %}Rejected{% endif %}</span></td>
+                <td>{{ action.user_name }}</td>
+                <td>{{ action.created_at|date:"d-M-Y H:i" }}</td>
+                <td>{{ action.note|linebreaksbr }}</td>
+            </tr>
+        {% endfor %}
+        </tbody>
+    </table>
+</div>
+{% endif %}
+
+{% include "purchaserequest/_emails.html" %}
 
 {% if can_decide %}
 <form method="post" action="{% url 'purchaserequest:decide' pr.pk %}" id="decideForm" class="card-x pad">

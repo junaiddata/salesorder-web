@@ -1,6 +1,7 @@
 """Internal purchase requests: "we need this item, this many, and the required date".
 
 No vendor, price or tax (those are decided when the purchase is made) and no SAP connection.
+The requester may note the expected payment terms (advance and/or PDC).
 """
 from django.conf import settings
 from django.db import models
@@ -28,6 +29,19 @@ class Department(Choice):
     pass
 
 
+class ApprovalLevel(models.Model):
+    """One step of the approval chain, in order of "number". Any one of its approvers is enough."""
+    number = models.PositiveSmallIntegerField('order', unique=True)
+    name = models.CharField(max_length=100)
+    approvers = models.ManyToManyField(settings.AUTH_USER_MODEL, blank=True, related_name='approval_levels')
+
+    class Meta:
+        ordering = ['number']
+
+    def __str__(self):
+        return self.name
+
+
 class PurchaseRequest(models.Model):
     DRAFT = 'draft'
     SUBMITTED = 'submitted'
@@ -41,7 +55,9 @@ class PurchaseRequest(models.Model):
         (REJECTED, 'Rejected'),
         (ORDERED, 'Ordered'),
     ]
-    EDITABLE_STATUSES = (DRAFT, REJECTED)
+    # What the requester may still do. Approved and ordered requests are locked.
+    EDITABLE_STATUSES = (DRAFT, SUBMITTED, REJECTED)
+    DELETABLE_STATUSES = (DRAFT, SUBMITTED)
 
     requested_by = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.PROTECT, related_name='purchase_requests',
                                      verbose_name='requester')
@@ -50,10 +66,18 @@ class PurchaseRequest(models.Model):
     department = models.ForeignKey(Department, on_delete=models.PROTECT, blank=True, null=True, related_name='+')
     needed_by = models.DateField('required date')
     remarks = models.TextField(blank=True)
+    # Payment terms are optional; a ticked one always has its description.
+    advance = models.BooleanField(default=False)
+    advance_note = models.CharField('advance description', max_length=200, blank=True)
+    pdc = models.BooleanField('PDC', default=False)
+    pdc_note = models.CharField('PDC description', max_length=200, blank=True)
     status = models.CharField(max_length=10, choices=STATUS_CHOICES, default=DRAFT, db_index=True)
     created_at = models.DateTimeField(auto_now_add=True)
     updated_at = models.DateTimeField(auto_now=True)
     submitted_at = models.DateTimeField(blank=True, null=True)
+    # The level a submitted request is waiting for; empty in every other status.
+    level = models.ForeignKey(ApprovalLevel, on_delete=models.PROTECT, blank=True, null=True, related_name='+',
+                              verbose_name='waiting for')
     decided_by = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.PROTECT, blank=True, null=True,
                                    related_name='purchase_requests_decided')
     decided_at = models.DateTimeField(blank=True, null=True)
@@ -74,6 +98,39 @@ class PurchaseRequest(models.Model):
             return 'New'
         return f'PR-{self.created_at.year}-{self.pk:04d}'
 
+    PAYMENT_TERMS = (('advance', 'Advance'), ('pdc', 'PDC'))
+
+    @property
+    def payment_terms(self):
+        """The ticked payment terms as (label, description) pairs."""
+        return [(label, getattr(self, f'{name}_note')) for name, label in self.PAYMENT_TERMS if getattr(self, name)]
+
+    @property
+    def is_locked_by_approval(self):
+        """Submitted and already approved at the first level."""
+        if self.status != self.SUBMITTED or not self.level_id:
+            return False
+        return ApprovalLevel.objects.filter(number__lt=self.level.number).exists()
+
+    @property
+    def is_editable(self):
+        return self.status in self.EDITABLE_STATUSES and not self.is_locked_by_approval
+
+    @property
+    def is_deletable(self):
+        return self.status in self.DELETABLE_STATUSES and not self.is_locked_by_approval
+
+    @property
+    def can_be_sent(self):
+        """To suppliers: only once approved."""
+        return self.status in (self.APPROVED, self.ORDERED)
+
+    @property
+    def status_label(self):
+        if self.status == self.SUBMITTED and self.level_id:
+            return f'Waiting for {self.level.name}'
+        return self.get_status_display()
+
     @property
     def requester_name(self):
         return self.requested_by.get_full_name() or self.requested_by.username
@@ -93,6 +150,15 @@ class PurchaseRequestItem(models.Model):
     quantity = models.DecimalField(max_digits=12, decimal_places=2)
     requested_quantity = models.DecimalField(max_digits=12, decimal_places=2, help_text="What the requester asked for")
 
+    REGULAR = 'regular'
+    SPECIAL = 'special'
+    ITEM_TYPE_CHOICES = [(REGULAR, 'Regular'), (SPECIAL, 'Special')]
+    # Empty only on lines saved before this field existed; the form requires it.
+    item_type = models.CharField(max_length=10, choices=ITEM_TYPE_CHOICES, blank=True)
+
+    # Optional. Picked from the SAP purchase order suppliers, or typed.
+    supplier = models.CharField('supplier name', max_length=255, blank=True)
+
     class Meta:
         ordering = ['id']
 
@@ -109,3 +175,58 @@ class PurchaseRequestItem(models.Model):
         """Brand and model of a new item, as one line of text."""
         parts = [('Brand', self.brand), ('Model', self.model_number)]
         return ', '.join(f'{name}: {value}' for name, value in parts if value)
+
+
+class ApprovalAction(models.Model):
+    """History: who approved or rejected at which level."""
+    request = models.ForeignKey(PurchaseRequest, on_delete=models.CASCADE, related_name='actions')
+    level_name = models.CharField('level', max_length=100)
+    user = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.PROTECT, related_name='+')
+    approved = models.BooleanField()
+    note = models.TextField(blank=True)    # reason for rejecting, or the quantities changed
+    created_at = models.DateTimeField('date', auto_now_add=True)
+
+    class Meta:
+        ordering = ['id']
+
+    def __str__(self):
+        return f'{self.level_name}: {"approved" if self.approved else "rejected"}'
+
+    @property
+    def user_name(self):
+        return self.user.get_full_name() or self.user.username
+
+
+class SupplierContact(models.Model):
+    """The email last used for a supplier, to fill it in next time."""
+    key = models.CharField('supplier', max_length=255, unique=True)    # name in lower case
+    email = models.CharField(max_length=500)
+
+    def __str__(self):
+        return self.key
+
+
+class SupplierEmail(models.Model):
+    """History of a request mailed to a supplier."""
+    SENDING = 'sending'
+    SENT = 'sent'
+    FAILED = 'failed'
+    STATUS_CHOICES = [(SENDING, 'Sending'), (SENT, 'Sent'), (FAILED, 'Failed')]
+
+    request = models.ForeignKey(PurchaseRequest, on_delete=models.CASCADE, related_name='emails')
+    group = models.CharField(max_length=255, blank=True)    # which lines: their supplier in lower case, or empty
+    supplier = models.CharField(max_length=255)
+    to = models.CharField(max_length=500)
+    cc = models.CharField(max_length=500, blank=True)
+    subject = models.CharField(max_length=200)
+    message = models.TextField()
+    user = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.PROTECT, related_name='+')
+    status = models.CharField(max_length=10, choices=STATUS_CHOICES, default=SENDING)
+    error = models.CharField(max_length=500, blank=True)
+    created_at = models.DateTimeField('date', auto_now_add=True)
+
+    class Meta:
+        ordering = ['id']
+
+    def __str__(self):
+        return f'{self.supplier}: {self.to}'

@@ -1,0 +1,145 @@
+{# "Browse by brand": pick a brand, tick items, add them all. Outside the request form, so it is never posted. #}
+<dialog id="brandPicker" class="pr-picker">
+    <div class="u-spread mb-2"><h3>Browse by brand</h3><button type="button" class="btn-x sm" data-close aria-label="Close"><i class="fas fa-xmark"></i></button></div>
+    <div class="pr-picker-cols">
+        <div>
+            <input class="input-x" type="search" id="brandSearch" placeholder="Search brand..." autocomplete="off">
+            <div class="pr-picker-list" id="brandList"></div>
+        </div>
+        <div>
+            <input class="input-x" type="search" id="brandItemSearch" placeholder="Search in this brand..." autocomplete="off">
+            <label class="u-row mt-2"><input type="checkbox" id="brandSelectAll"> Select all shown</label>
+            <div class="pr-picker-list" id="brandItems"></div>
+        </div>
+    </div>
+    <div class="u-spread mt-2">
+        <span class="u-muted" id="brandStatus" role="status"></span>
+        <button type="button" class="btn-x btn-primary-x" id="brandAdd" disabled>Add to request</button>
+    </div>
+</dialog>
+<script>
+(function () {
+    const dialog = document.getElementById('brandPicker');
+    const brandList = document.getElementById('brandList');
+    const itemList = document.getElementById('brandItems');
+    const brandSearch = document.getElementById('brandSearch');
+    const itemSearch = document.getElementById('brandItemSearch');
+    const selectAll = document.getElementById('brandSelectAll');
+    const status = document.getElementById('brandStatus');
+    const add = document.getElementById('brandAdd');
+    const picked = new Map();    // item id -> item; kept while switching brands
+    let brands = null, items = [], latest = 0;
+
+    function load(url) {
+        return fetch(url, {headers: {'X-Requested-With': 'XMLHttpRequest'}})
+            .then(response => { if (!response.ok) throw new Error(); return response.json(); });
+    }
+    function message(box, text) {
+        const div = document.createElement('div');
+        div.className = 'u-muted';
+        div.textContent = text;
+        box.replaceChildren(div);
+    }
+    function inRequest() {
+        return new Set(Array.from(document.querySelectorAll('#lines [data-field="item_code"]'), cell => cell.textContent));
+    }
+    function count() {
+        add.disabled = !picked.size;
+        add.textContent = picked.size ? 'Add ' + picked.size + ' to request' : 'Add to request';
+    }
+
+    function showBrands() {
+        const term = brandSearch.value.trim().toLowerCase();
+        const found = brands.filter(b => b.name.toLowerCase().includes(term));
+        if (!found.length) return message(brandList, 'No matching brands.');
+        brandList.replaceChildren(...found.map(brand => {
+            const button = document.createElement('button');
+            button.type = 'button';
+            button.textContent = brand.name + ' (' + brand.count + ')';
+            button.addEventListener('click', () => {
+                brandList.querySelectorAll('button').forEach(b => b.classList.toggle('active', b === button));
+                openBrand(brand.name);
+            });
+            return button;
+        }));
+    }
+
+    function shown() {
+        const words = itemSearch.value.trim().toLowerCase().split(/\s+/);
+        return items.filter(item => {
+            const text = [item.item_code, item.description, item.upc].join(' ').toLowerCase();
+            return words.every(word => text.includes(word));
+        });
+    }
+
+    function showItems() {
+        const added = inRequest();
+        const found = shown();
+        selectAll.checked = false;
+        if (!found.length) return message(itemList, 'No matching items.');
+        itemList.replaceChildren(...found.map(item => {
+            const label = document.createElement('label');
+            const box = document.createElement('input');
+            box.type = 'checkbox';
+            box.disabled = added.has(item.item_code);
+            box.checked = picked.has(item.id);
+            box.addEventListener('change', () => { box.checked ? picked.set(item.id, item) : picked.delete(item.id); count(); });
+            const text = document.createElement('span');
+            text.textContent = item.description;
+            const small = document.createElement('small');
+            small.textContent = [item.item_code, item.upc, 'Stock: ' + (item.total_stock ?? '-'),
+                                 box.disabled ? 'Already added' : ''].filter(Boolean).join(' · ');
+            text.appendChild(small);
+            label.append(box, text);
+            return label;
+        }));
+    }
+
+    function openBrand(name) {
+        const ticket = ++latest;
+        items = [];
+        itemSearch.value = '';
+        selectAll.checked = false;
+        message(itemList, 'Loading...');
+        load('{% url "purchaserequest:brand_items" %}?brand=' + encodeURIComponent(name))
+            .then(data => { if (ticket === latest) { items = data.results; showItems(); } })
+            .catch(() => { if (ticket === latest) message(itemList, 'Could not load. Click the brand again.'); });
+    }
+
+    document.getElementById('browseBrands').addEventListener('click', () => {
+        picked.clear();
+        count();
+        status.textContent = '';
+        items = [];
+        latest++;
+        brandSearch.value = itemSearch.value = '';
+        selectAll.checked = false;
+        message(itemList, 'Choose a brand to see its items.');
+        dialog.showModal();
+        if (brands) return showBrands();
+        message(brandList, 'Loading...');
+        load('{% url "purchaserequest:brands" %}')
+            .then(data => { brands = data.results; showBrands(); })
+            .catch(() => message(brandList, 'Could not load. Close this and try again.'));
+    });
+    brandSearch.addEventListener('input', () => { if (brands) showBrands(); });
+    itemSearch.addEventListener('input', () => { if (items.length) showItems(); });
+    selectAll.addEventListener('change', () => {
+        const added = inRequest();
+        const on = selectAll.checked;
+        shown().filter(item => !added.has(item.item_code))
+            .forEach(item => on ? picked.set(item.id, item) : picked.delete(item.id));
+        showItems();
+        selectAll.checked = on;
+        count();
+    });
+    add.addEventListener('click', () => {
+        // The form adds them; it says how many did not fit.
+        const event = new CustomEvent('pr:add-items', {detail: {items: Array.from(picked.values()), left: 0}});
+        document.dispatchEvent(event);
+        if (!event.detail.left) return dialog.close();
+        status.textContent = 'A request can hold ' + event.detail.max + ' items. Untick ' + event.detail.left + ' and add again.';
+    });
+    dialog.querySelector('[data-close]').addEventListener('click', () => dialog.close());
+})();
+</script>

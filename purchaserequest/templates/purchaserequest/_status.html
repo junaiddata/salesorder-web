@@ -1,1 +1,1 @@
-<span class="chip-x {% if pr.status == 'approved' %}green{% elif pr.status == 'submitted' %}amber{% elif pr.status == 'rejected' %}red{% elif pr.status == 'ordered' %}blue{% else %}gray{% endif %}">{{ pr.get_status_display }}</span>
+<span class="chip-x {% if pr.status == 'approved' %}green{% elif pr.status == 'submitted' %}amber{% elif pr.status == 'rejected' %}red{% elif pr.status == 'ordered' %}blue{% else %}gray{% endif %}">{{ pr.status_label }}</span>

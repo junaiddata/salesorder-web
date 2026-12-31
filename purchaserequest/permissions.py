@@ -1,4 +1,4 @@
-def is_approver(user):
+def is_admin(user):
     """Admins: the same rule the other modules use (superuser, staff or the Admin role)."""
     if not user.is_authenticated:
         return False
@@ -6,3 +6,8 @@ def is_approver(user):
         return True
     role = getattr(user, 'role', None)
     return role is not None and role.role == 'Admin'
+
+
+def approval_level_ids(user):
+    """The approval levels this user is listed on (set in the admin site, whatever the user's role)."""
+    return set(user.approval_levels.values_list('pk', flat=True))

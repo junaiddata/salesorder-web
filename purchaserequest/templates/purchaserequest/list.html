@@ -2,7 +2,7 @@
 {% block body %}
 <div class="sec-head">
     <h2>{% if approver %}All purchase requests{% else %}My purchase requests{% endif %}
-        {% if approver and waiting %}<span class="chip-x amber">{{ waiting }} waiting for approval</span>{% endif %}</h2>
+        {% if approver and waiting %}<a class="chip-x amber" href="?status=mine">{{ waiting }} waiting for your approval</a>{% endif %}</h2>
     <a class="btn-x btn-primary-x" href="{% url 'purchaserequest:new' %}"><i class="fas fa-plus"></i> New Request</a>
 </div>
 
@@ -20,7 +20,7 @@
 
 <div class="tbl-x-wrap">
     <table class="tbl-x">
-        <thead><tr><th>Number</th><th>Requester</th><th>Branch</th><th>Department</th><th>Request Date</th><th>Required Date</th><th class="pr-num">Items</th><th class="pr-num">Required Qty</th><th>Status</th></tr></thead>
+        <thead><tr><th>Number</th><th>Requester</th><th>Branch</th><th>Department</th><th>Request Date</th><th>Required Date</th><th class="pr-num">Items</th><th class="pr-num">Required Qty</th><th>Status</th><th>Actions</th></tr></thead>
         <tbody>
         {% for pr in page %}
             <tr>
@@ -33,9 +33,21 @@
                 <td class="pr-num">{{ pr.line_count }}</td>
                 <td class="pr-num">{{ pr.total_qty|floatformat:"-2"|default:"-" }}</td>
                 <td>{% include "purchaserequest/_status.html" %}</td>
+                <td>
+                    {% if pr.requested_by_id == request.user.pk %}
+                    <div class="u-row">
+                        {% if pr.is_editable %}<a class="btn-x sm btn-outline-x" href="{% url 'purchaserequest:edit' pr.pk %}" title="Edit" aria-label="Edit {{ pr.number }}"><i class="fas fa-pen"></i></a>{% endif %}
+                        {% if pr.is_deletable %}
+                        <form method="post" action="{% url 'purchaserequest:delete' pr.pk %}" onsubmit="return confirm('Delete {{ pr.number }}? This cannot be undone.')">
+                            {% csrf_token %}<button class="btn-x sm btn-danger-x" title="Delete" aria-label="Delete {{ pr.number }}"><i class="fas fa-trash"></i></button>
+                        </form>
+                        {% endif %}
+                    </div>
+                    {% endif %}
+                </td>
             </tr>
         {% empty %}
-            <tr><td colspan="9" class="u-muted">No requests found.</td></tr>
+            <tr><td colspan="10" class="u-muted">No requests found.</td></tr>
         {% endfor %}
         </tbody>
     </table>

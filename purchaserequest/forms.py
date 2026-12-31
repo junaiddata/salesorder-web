@@ -6,11 +6,13 @@ from django.db.models import Q
 from django.utils import timezone
 
 from so.item_status import active_items, limit_to_user_brands
-from so.models import Items
+from so.models import DetailedPurchaseOrder, Items, SAPPurchaseOrder
 
-from .models import Branch, Department
+from .models import Branch, Department, PurchaseRequest, PurchaseRequestItem
 
 MAX_QUANTITY = Decimal('9999999999.99')
+# Each row posts 9 fields and Django refuses a form with more than 1000.
+MAX_LINES = 100
 
 
 class HeaderForm(forms.Form):
@@ -19,6 +21,10 @@ class HeaderForm(forms.Form):
                                         empty_label='Select department')
     needed_by = forms.DateField(label='Required Date', input_formats=['%Y-%m-%d'])
     remarks = forms.CharField(required=False, max_length=2000)
+    advance = forms.BooleanField(label='Advance', required=False)
+    advance_note = forms.CharField(label='Advance description', required=False, max_length=200)
+    pdc = forms.BooleanField(label='PDC', required=False)
+    pdc_note = forms.CharField(label='PDC description', required=False, max_length=200)
 
     def __init__(self, *args, instance=None, **kwargs):
         super().__init__(*args, **kwargs)
@@ -26,6 +32,16 @@ class HeaderForm(forms.Form):
             # Active values, plus the one already on this request even if it was switched off since.
             current = getattr(instance, f'{name}_id', None)
             self.fields[name].queryset = model.objects.filter(Q(is_active=True) | Q(pk=current))
+
+    def clean(self):
+        data = super().clean()
+        for name, label in PurchaseRequest.PAYMENT_TERMS:
+            note = f'{name}_note'
+            if not data.get(name):
+                data[note] = ''    # text left in a hidden box is not kept
+            elif note not in self.errors and not data.get(note):
+                self.add_error(note, f'Enter the description, or untick {label}.')
+        return data
 
     def clean_needed_by(self):
         value = self.cleaned_data['needed_by']
@@ -37,6 +53,17 @@ class HeaderForm(forms.Form):
 def selectable_items(user):
     """Items a user may add to a new line: active items, within the user's brands."""
     return limit_to_user_brands(active_items(Items.objects.all()), user)
+
+
+def supplier_names():
+    """Every supplier on the SAP purchase orders (local and import), once each, to suggest while typing."""
+    names = {}
+    for model in (SAPPurchaseOrder, DetailedPurchaseOrder):
+        for name in model.objects.values_list('supplier_name', flat=True).distinct():
+            name = ' '.join((name or '').split())
+            if name:
+                names.setdefault(name.lower(), name)
+    return [names[key] for key in sorted(names)]
 
 
 def parse_quantity(raw):
@@ -61,13 +88,20 @@ def parse_lines(post, user, existing_request=None):
     line_ids = post.getlist('line_id')
     item_ids = post.getlist('item_id')
     quantities = post.getlist('quantity')
-    if not (len(line_ids) == len(item_ids) == len(quantities)):
+    item_types = post.getlist('item_type')
+    if not (len(line_ids) == len(item_ids) == len(quantities) == len(item_types)):
         return [], ['The item rows were not received correctly. Please reload the page and try again.']
 
     # One value per row; a page that never had a new item may leave these out.
     typed = {name: post.getlist(name) or [''] * len(line_ids) for name in ('is_new',) + NEW_ITEM_FIELDS}
     if any(len(values) != len(line_ids) for values in typed.values()):
         return [], ['The item rows were not received correctly. Please reload the page and try again.']
+    suppliers = post.getlist('supplier') or [''] * len(line_ids)
+    if len(suppliers) != len(line_ids):
+        return [], ['The item rows were not received correctly. Please reload the page and try again.']
+
+    if len(line_ids) > MAX_LINES:
+        return [], [f'A request can have up to {MAX_LINES} items. Split it into more than one request.']
 
     existing = {str(line.pk): line for line in existing_request.lines.all()} if existing_request else {}
     new_ids = [i for line_id, i in zip(line_ids, item_ids) if line_id not in existing and i.isdecimal()]
@@ -95,6 +129,14 @@ def parse_lines(post, user, existing_request=None):
             errors.append(f'Row {number}: this item is not available. Remove it and search again.')
             continue
 
+        item_type = item_types[number - 1]
+        if item_type not in dict(PurchaseRequestItem.ITEM_TYPE_CHOICES):
+            errors.append(f'Row {number} ({line["item_code"] or line["description"]}): select Regular or Special.')
+            item_type = ''
+        line['item_type'] = item_type
+        line['supplier'] = ' '.join(suppliers[number - 1].split())
+        if len(line['supplier']) > 255:
+            errors.append(f'Row {number}: the supplier name can be up to 255 characters.')
         quantity = parse_quantity(raw_quantity)
         if quantity is None:
             errors.append(f'Row {number} ({line["item_code"] or line["description"]}): enter a quantity above 0, with up to 2 decimals.')
