@@ -3,6 +3,8 @@
 No vendor, price or tax (those are decided when the purchase is made) and no SAP connection.
 The requester may note the expected payment terms (advance and/or PDC).
 """
+from decimal import Decimal
+
 from django.conf import settings
 from django.db import models
 
@@ -42,22 +44,42 @@ class ApprovalLevel(models.Model):
         return self.name
 
 
+class Purchaser(models.Model):
+    """Who prices and confirms the Local or the Import items. Any one of the users is enough."""
+    source = models.CharField('local / import', max_length=10, choices=[('local', 'Local'), ('import', 'Import')],
+                              unique=True)
+    users = models.ManyToManyField(settings.AUTH_USER_MODEL, blank=True, related_name='purchaser_groups')
+
+    class Meta:
+        ordering = ['-source']    # Local first
+
+    def __str__(self):
+        return f'{self.get_source_display()} purchaser'
+
+
 class PurchaseRequest(models.Model):
     DRAFT = 'draft'
+    PRICING = 'pricing'          # with the purchaser(s), for prices
+    PRICED = 'priced'            # back with the requester
+    CONFIRMING = 'confirming'    # with the purchaser(s), before the approvals
     SUBMITTED = 'submitted'
     APPROVED = 'approved'
     REJECTED = 'rejected'
     ORDERED = 'ordered'
     STATUS_CHOICES = [
         (DRAFT, 'Draft'),
+        (PRICING, 'Price check'),
+        (PRICED, 'Price given'),
+        (CONFIRMING, 'Purchaser confirmation'),
         (SUBMITTED, 'Submitted'),
         (APPROVED, 'Approved'),
         (REJECTED, 'Rejected'),
         (ORDERED, 'Ordered'),
     ]
     # What the requester may still do. Approved and ordered requests are locked.
-    EDITABLE_STATUSES = (DRAFT, SUBMITTED, REJECTED)
-    DELETABLE_STATUSES = (DRAFT, SUBMITTED)
+    PURCHASER_STATUSES = (PRICING, CONFIRMING)
+    EDITABLE_STATUSES = (DRAFT, PRICING, CONFIRMING, SUBMITTED, REJECTED)
+    DELETABLE_STATUSES = (DRAFT, PRICING, PRICED, CONFIRMING, SUBMITTED)
 
     requested_by = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.PROTECT, related_name='purchase_requests',
                                      verbose_name='requester')
@@ -84,6 +106,8 @@ class PurchaseRequest(models.Model):
     reject_reason = models.TextField(blank=True)
     sap_number = models.CharField('SAP number', max_length=50, blank=True)
     ordered_at = models.DateTimeField(blank=True, null=True)
+    # Something happened that the requester has not opened yet (prices, sent back, approved, rejected).
+    requester_notice = models.BooleanField('not yet seen by requester', default=False)
 
     class Meta:
         ordering = ['-id']
@@ -113,8 +137,15 @@ class PurchaseRequest(models.Model):
         return ApprovalLevel.objects.filter(number__lt=self.level.number).exists()
 
     @property
+    def is_locked_by_purchaser(self):
+        """A purchaser has already priced or confirmed what is now waiting."""
+        return (self.status in (*self.PURCHASER_STATUSES, self.SUBMITTED)
+                and self.lines.filter(purchaser_done=True).exists())
+
+    @property
     def is_editable(self):
-        return self.status in self.EDITABLE_STATUSES and not self.is_locked_by_approval
+        return (self.status in self.EDITABLE_STATUSES and not self.is_locked_by_approval
+                and not self.is_locked_by_purchaser)
 
     @property
     def is_deletable(self):
@@ -129,6 +160,12 @@ class PurchaseRequest(models.Model):
     def status_label(self):
         if self.status == self.SUBMITTED and self.level_id:
             return f'Waiting for {self.level.name}'
+        if self.status in self.PURCHASER_STATUSES:
+            waiting = {line.source for line in self.lines.all() if not line.purchaser_done}
+            names = ', '.join(label for value, label in PurchaseRequestItem.SOURCE_CHOICES if value in waiting)
+            return f'{"Waiting for price" if self.status == self.PRICING else "Waiting for purchaser"} ({names})'
+        if self.status == self.DRAFT and self.reject_reason:
+            return 'Sent back'
         return self.get_status_display()
 
     @property
@@ -156,6 +193,20 @@ class PurchaseRequestItem(models.Model):
     # Empty only on lines saved before this field existed; the form requires it.
     item_type = models.CharField(max_length=10, choices=ITEM_TYPE_CHOICES, blank=True)
 
+    LOCAL = 'local'
+    IMPORT = 'import'
+    SOURCE_CHOICES = [(LOCAL, 'Local'), (IMPORT, 'Import')]
+    # Empty only on lines saved before this field existed; the form requires it. Internal: not on the supplier PDF.
+    source = models.CharField('local / import', max_length=10, choices=SOURCE_CHOICES, blank=True)
+
+    # Optional note about this item, by the requester. Internal: not on the supplier PDF.
+    remarks = models.CharField('item remarks', max_length=255, blank=True)
+
+    # Set by the purchaser, in AED.
+    unit_price = models.DecimalField('unit price (AED)', max_digits=12, decimal_places=2, blank=True, null=True)
+    # The purchaser of this line has done the current step (price or confirmation).
+    purchaser_done = models.BooleanField(default=False)
+
     # Optional. Picked from the SAP purchase order suppliers, or typed.
     supplier = models.CharField('supplier name', max_length=255, blank=True)
 
@@ -164,6 +215,10 @@ class PurchaseRequestItem(models.Model):
 
     def __str__(self):
         return f'{self.label} x {self.quantity}'
+
+    @property
+    def total(self):
+        return None if self.unit_price is None else (self.quantity * self.unit_price).quantize(Decimal('0.01'))
 
     @property
     def label(self):
@@ -183,14 +238,20 @@ class ApprovalAction(models.Model):
     level_name = models.CharField('level', max_length=100)
     user = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.PROTECT, related_name='+')
     approved = models.BooleanField()
-    note = models.TextField(blank=True)    # reason for rejecting, or the quantities changed
+    # Empty for an approval level; "Priced", "Confirmed" or "Sent back" for a purchaser step.
+    decision = models.CharField(max_length=20, blank=True)
+    note = models.TextField(blank=True)    # reason for rejecting, or what was changed
     created_at = models.DateTimeField('date', auto_now_add=True)
 
     class Meta:
         ordering = ['id']
 
     def __str__(self):
-        return f'{self.level_name}: {"approved" if self.approved else "rejected"}'
+        return f'{self.level_name}: {self.label.lower()}'
+
+    @property
+    def label(self):
+        return self.decision or ('Approved' if self.approved else 'Rejected')
 
     @property
     def user_name(self):

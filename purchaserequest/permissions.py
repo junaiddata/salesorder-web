@@ -11,3 +11,8 @@ def is_admin(user):
 def approval_level_ids(user):
     """The approval levels this user is listed on (set in the admin site, whatever the user's role)."""
     return set(user.approval_levels.values_list('pk', flat=True))
+
+
+def purchaser_sources(user):
+    """'local' and/or 'import': what this user is the purchaser of (set in the admin site)."""
+    return set(user.purchaser_groups.values_list('source', flat=True))

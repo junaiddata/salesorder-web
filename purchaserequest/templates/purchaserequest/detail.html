@@ -1,9 +1,11 @@
 {% extends "purchaserequest/base.html" %}
+{% load purchase_notices %}
 {% block title %}{{ pr.number }}{% endblock %}
 {% block body %}
 <div class="sec-head">
     <h2>{{ pr.number }} {% include "purchaserequest/_status.html" %}</h2>
     <div class="pr-actions">
+        {% if actions %}<button type="button" class="btn-x btn-outline-x" id="showHistory" aria-haspopup="dialog"><i class="fas fa-clock-rotate-left"></i> History ({{ actions|length }})</button>{% endif %}
         {% if can_edit %}<a class="btn-x btn-outline-x" href="{% url 'purchaserequest:edit' pr.pk %}"><i class="fas fa-pen"></i> Edit</a>{% endif %}
         {% if can_delete %}
         <form method="post" action="{% url 'purchaserequest:delete' pr.pk %}" onsubmit="return confirm('Delete {{ pr.number }}? This cannot be undone.')">
@@ -22,7 +24,21 @@
     </div>
 </div>
 
-{% if pr.status == 'rejected' %}<div class="pr-errors mb-2"><strong>Rejected:</strong> {{ pr.reject_reason }}</div>{% endif %}
+{% pr_waiting_reason pr as waiting_reason %}
+{% if waiting_reason %}<div class="pr-note mb-2"><i class="fas fa-bell"></i> This request: <strong>{{ waiting_reason }}</strong></div>{% endif %}
+
+{% if pr.reject_reason %}<div class="pr-errors mb-2"><strong>{% if pr.status == 'rejected' %}Rejected{% else %}Sent back{% endif %}:</strong> {{ pr.reject_reason }}</div>{% endif %}
+
+{% if can_answer_price %}
+<form method="post" action="{% url 'purchaserequest:price_answer' pr.pk %}" class="card-x pad mb-2">
+    {% csrf_token %}
+    <p>The prices are ready. Make it a purchase request, or change the items or quantities first.</p>
+    <div class="pr-actions">
+        <button class="btn-x btn-outline-x" name="action" value="change"><i class="fas fa-pen"></i> Change request</button>
+        <button class="btn-x btn-primary-x" name="action" value="purchase"><i class="fas fa-paper-plane"></i> Make purchase request</button>
+    </div>
+</form>
+{% endif %}
 
 <div class="card-x pad mb-2">
     <div class="pr-grid">
@@ -41,40 +57,63 @@
 
 <div class="tbl-x-wrap mb-2">
     <table class="tbl-x">
-        <thead><tr><th>Item code</th><th>Description</th><th>UPC</th><th class="pr-num">Total stock</th><th class="pr-num">DIP stock</th><th>Item Type</th><th>Supplier</th><th class="pr-num">Required Qty</th></tr></thead>
+        <thead><tr><th>Item code</th><th>Description</th><th>UPC</th><th class="pr-num">Total stock</th><th class="pr-num">DIP stock</th><th>Item Type</th><th>Local / Import</th><th>Supplier</th><th class="pr-num">Required Qty</th>{% if show_price %}<th class="pr-num">Unit Price (AED)</th><th class="pr-num">Total (AED)</th>{% endif %}</tr></thead>
         <tbody>
         {% for line in lines %}
             <tr>
                 <td>{% if line.is_new %}<span class="chip-x amber">NEW</span>{% else %}{{ line.item_code }}{% endif %}</td>
-                <td>{{ line.description }}{% if line.details %}<div class="u-muted">{{ line.details }}</div>{% endif %}</td>
+                <td>{{ line.description }}{% if line.details %}<div class="u-muted">{{ line.details }}</div>{% endif %}{% if line.remarks %}<div class="u-muted"><i class="fas fa-comment"></i> {{ line.remarks }}</div>{% endif %}</td>
                 <td>{{ line.upc }}</td>
                 <td class="pr-num">{{ line.item.total_available_stock|floatformat:"-2"|default:"-" }}</td>
                 <td class="pr-num">{{ line.item.dip_warehouse_stock|floatformat:"-2"|default:"-" }}</td>
                 <td>{{ line.get_item_type_display|default:"-" }}</td>
-                <td>{{ line.supplier|default:"-" }}</td>
+                <td>{{ line.get_source_display|default:"-" }}</td>
+                <td>
+                    {% if line.to_purchase %}
+                    <input form="purchaseForm" class="input-x pr-supplier" type="text" name="supplier_{{ line.pk }}" value="{{ line.supplier }}" maxlength="255" list="supplierNames" autocomplete="off" aria-label="Supplier for {{ line.label }}">
+                    {% else %}{{ line.supplier|default:"-" }}{% endif %}
+                </td>
                 <td class="pr-num">
-                    {% if can_decide %}
+                    {% if line.to_purchase %}
+                    <input form="purchaseForm" class="input-x pr-qty" type="number" name="quantity_{{ line.pk }}" value="{{ line.quantity|stringformat:'s' }}" min="0.01" step="0.01" aria-label="Quantity for {{ line.label }}">
+                    {% elif can_decide %}
                     <input form="decideForm" class="input-x pr-qty" type="number" name="quantity_{{ line.pk }}" value="{{ line.quantity|stringformat:'s' }}" min="0.01" step="0.01" aria-label="Quantity for {{ line.label }}">
                     {% else %}
                     {{ line.quantity|floatformat:"-2" }}
                     {% if line.quantity != line.requested_quantity %}<div class="u-muted">requested {{ line.requested_quantity|floatformat:"-2" }}</div>{% endif %}
                     {% endif %}
                 </td>
+                {% if show_price %}
+                <td class="pr-num">
+                    {% if line.to_purchase %}
+                    <input form="purchaseForm" class="input-x pr-qty" type="number" name="price_{{ line.pk }}" value="{{ line.unit_price|default_if_none:''|stringformat:'s' }}" min="0.01" step="0.01" aria-label="Unit price for {{ line.label }}">
+                    {% else %}{{ line.unit_price|default_if_none:"-" }}{% endif %}
+                </td>
+                <td class="pr-num">{{ line.total|default_if_none:"-" }}</td>
+                {% endif %}
             </tr>
         {% endfor %}
+        {% if grand_total is not None %}
+            <tr><td colspan="10" class="pr-num"><strong>Total{% if unpriced %} (priced items only){% endif %}</strong></td><td class="pr-num"><strong>{{ grand_total }}</strong></td></tr>
+        {% endif %}
         </tbody>
     </table>
 </div>
 
 {% if actions %}
-<div class="tbl-x-wrap mb-2">
+<dialog class="pr-picker" id="historyDialog" aria-labelledby="historyTitle">
+    <div class="u-spread mb-2">
+        <h3 id="historyTitle">{{ pr.number }} history</h3>
+        <button type="button" class="btn-x sm" id="closeHistory" aria-label="Close"><i class="fas fa-xmark"></i></button>
+    </div>
+    <div class="tbl-x-wrap pr-history">
     <table class="tbl-x">
-        <thead><tr><th>Level</th><th>Decision</th><th>By</th><th>Date</th><th>Reason / changes</th></tr></thead>
+        <thead><tr><th>Step</th><th>Decision</th><th>By</th><th>Date</th><th>Reason / changes</th></tr></thead>
         <tbody>
         {% for action in actions %}
             <tr>
                 <td>{{ action.level_name }}</td>
-                <td><span class="chip-x {% if action.approved %}green{% else %}red{% endif %}">{% if action.approved %}Approved{% else %}Rejected{% endif %}</span></td>
+                <td><span class="chip-x {% if action.approved %}green{% else %}red{% endif %}">{{ action.label }}</span></td>
                 <td>{{ action.user_name }}</td>
                 <td>{{ action.created_at|date:"d-M-Y H:i" }}</td>
                 <td>{{ action.note|linebreaksbr }}</td>
@@ -82,10 +121,61 @@
         {% endfor %}
         </tbody>
     </table>
-</div>
+    </div>
+</dialog>
+<script>
+    (function () {
+        const dialog = document.getElementById('historyDialog');
+        document.getElementById('showHistory').addEventListener('click', () => dialog.showModal());
+        document.getElementById('closeHistory').addEventListener('click', () => dialog.close());
+        // A click on the dark area around the popup closes it too (Esc works by itself).
+        dialog.addEventListener('click', e => { if (e.target === dialog) dialog.close(); });
+    })();
+</script>
 {% endif %}
 
 {% include "purchaserequest/_emails.html" %}
+
+{% if can_purchase %}
+<datalist id="supplierNames">{% for name in suppliers %}<option value="{{ name }}"></option>{% endfor %}</datalist>
+<form method="post" action="{% url 'purchaserequest:purchase' pr.pk %}" id="purchaseForm" class="card-x pad mb-2" novalidate>
+    {% csrf_token %}
+    <input type="hidden" name="lines" value="{{ line_ids }}">
+    <p>{% if pr.status == 'pricing' %}Enter the price of each of your items.{% else %}Check your items and confirm. The price is optional.{% endif %}</p>
+    <div id="purchaseButtons">
+        <div class="pr-actions">
+            <button type="button" class="btn-x btn-danger-x" id="showReturn"><i class="fas fa-rotate-left"></i> Send back</button>
+            <button class="btn-x btn-success-x" name="action" value="done"><i class="fas fa-check"></i> {% if pr.status == 'pricing' %}Send prices{% else %}Confirm{% endif %}</button>
+        </div>
+    </div>
+    <div id="returnBox" hidden>
+        <label><span class="label-x">Reason for sending back *</span>
+            <input class="input-x" type="text" name="reason" id="returnReason" maxlength="2000"></label>
+        <div class="pr-actions mt-2">
+            <button type="button" class="btn-x" id="cancelReturn">Cancel</button>
+            <button class="btn-x btn-danger-x" name="action" value="return"><i class="fas fa-rotate-left"></i> Confirm send back</button>
+        </div>
+    </div>
+</form>
+<script>
+    // Enter in a box must not send the form by accident: only the buttons do.
+    document.addEventListener('keydown', e => {
+        if (e.key === 'Enter' && e.target.tagName === 'INPUT') e.preventDefault();
+    });
+    (function () {
+        const buttons = document.getElementById('purchaseButtons');
+        const box = document.getElementById('returnBox');
+        const reason = document.getElementById('returnReason');
+        function toggle(returning) {
+            buttons.hidden = returning;
+            box.hidden = !returning;
+            if (returning) reason.focus(); else reason.value = '';
+        }
+        document.getElementById('showReturn').addEventListener('click', () => toggle(true));
+        document.getElementById('cancelReturn').addEventListener('click', () => toggle(false));
+    })();
+</script>
+{% endif %}
 
 {% if can_decide %}
 <form method="post" action="{% url 'purchaserequest:decide' pr.pk %}" id="decideForm" class="card-x pad">

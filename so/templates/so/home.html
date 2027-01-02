@@ -1,4 +1,4 @@
-
+{% load purchase_notices %}
 {% load humanize %}
 <!DOCTYPE html>
 <html lang="en">
@@ -1016,6 +1016,7 @@
                 <a href="{% url 'purchaserequest:list' %}">
                     <i class="fas fa-cart-plus"></i>
                     Purchase Requests
+                    {% pr_waiting_count as pr_waiting %}{% if pr_waiting %}<span style="display:inline-block;min-width:1.4rem;padding:0 .35rem;margin-left:.4rem;border-radius:999px;background:#dc2626;color:#fff;font-size:.75rem;font-weight:700;line-height:1.4rem;text-align:center;">{{ pr_waiting }}</span>{% endif %}
                 </a>
             </li>
             <li class="has-submenu">

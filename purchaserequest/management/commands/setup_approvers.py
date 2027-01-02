@@ -1,4 +1,4 @@
-"""Fills the approval levels for the first time: python manage.py setup_approvers
+"""Fills the approval levels and the purchasers for the first time: python manage.py setup_approvers
 
 Creates the "salesdirector" user (without a password) if missing. A level that already has someone is left alone,
 so running this again never undoes changes made in the admin site.
@@ -6,14 +6,15 @@ so running this again never undoes changes made in the admin site.
 from django.contrib.auth.models import User
 from django.core.management.base import BaseCommand
 
-from purchaserequest.models import ApprovalLevel
+from purchaserequest.models import ApprovalLevel, Purchaser
 
 DIRECTOR = 'salesdirector'
 USERNAMES = {1: [DIRECTOR], 2: ['accounts1', 'accounts2'], 3: ['manager']}
+PURCHASERS = {'local': ['rekha'], 'import': ['nihad']}
 
 
 class Command(BaseCommand):
-    help = 'Creates the sales director user and fills the empty purchase request approval levels.'
+    help = 'Creates the sales director user and fills the empty purchase request approval levels and purchasers.'
 
     def handle(self, *args, **options):
         if not User.objects.filter(username__iexact=DIRECTOR).exists():
@@ -29,3 +30,14 @@ class Command(BaseCommand):
                         self.stdout.write(self.style.WARNING(f'{level.name}: there is no user "{username}".'))
             names = ', '.join(level.approvers.values_list('username', flat=True)) or 'NOBODY'
             self.stdout.write(f'{level.number}. {level.name}: {names}')
+
+        for purchaser in Purchaser.objects.all():
+            if not purchaser.users.exists():
+                for username in PURCHASERS.get(purchaser.source, []):
+                    user = User.objects.filter(username__iexact=username).first()
+                    if user:
+                        purchaser.users.add(user)
+                    else:
+                        self.stdout.write(self.style.WARNING(f'{purchaser}: there is no user "{username}".'))
+            names = ', '.join(purchaser.users.values_list('username', flat=True)) or 'NOBODY'
+            self.stdout.write(f'{purchaser}: {names}')

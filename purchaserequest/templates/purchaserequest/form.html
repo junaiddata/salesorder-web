@@ -3,7 +3,7 @@
 {% block body %}
 <div class="sec-head"><h2>{% if pr %}Edit {{ pr.number }}{% else %}New Purchase Request{% endif %}</h2></div>
 
-{% if pr.status == 'rejected' %}<div class="pr-errors mb-2"><strong>Rejected:</strong> {{ pr.reject_reason }}</div>{% endif %}
+{% if pr.reject_reason %}<div class="pr-errors mb-2"><strong>{% if pr.status == 'rejected' %}Rejected{% else %}Sent back{% endif %}:</strong> {{ pr.reject_reason }}</div>{% endif %}
 {% if errors %}<div class="pr-errors mb-2" role="alert">{% for error in errors %}<div>{{ error }}</div>{% endfor %}</div>{% endif %}
 
 <form method="post" id="prForm" novalidate>
@@ -19,8 +19,8 @@
             {% endfor %}
             <label><span class="label-x">Required Date *</span>
                 <input class="input-x" type="date" name="needed_by" value="{{ needed_by }}" min="{{ today }}" required></label>
-            <label><span class="label-x">Remarks (Project / Trading)</span>
-                <input class="input-x" type="text" name="remarks" value="{{ remarks }}" maxlength="2000"></label>
+            <label class="pr-wide"><span class="label-x">Remarks (Project / Trading)</span>
+                <textarea class="input-x" name="remarks" rows="4" maxlength="2000">{{ remarks }}</textarea></label>
         </div>
         <div class="mt-2">
             <span class="label-x">Payment Terms</span>
@@ -52,10 +52,18 @@
                 <option value="regular">Regular</option>
                 <option value="special">Special</option>
             </select>
+            <label class="u-muted" for="sourceAll">Set Local / Import for all</label>
+            <select class="input-x pr-type-all" id="sourceAll">
+                <option value="">Select</option>
+                <option value="local">Local</option>
+                <option value="import">Import</option>
+            </select>
         </div>
+        <input type="hidden" name="sources" id="sources">
+        <input type="hidden" name="line_remarks" id="lineRemarks">
         <div class="tbl-x-wrap">
             <table class="tbl-x">
-                <thead><tr><th>Item code</th><th>Description</th><th>UPC</th><th class="pr-num">Total stock</th><th class="pr-num">DIP stock</th><th>Item Type *</th><th>Supplier</th><th>Required Qty *</th><th></th></tr></thead>
+                <thead><tr><th>Item code</th><th>Description</th><th>UPC</th><th class="pr-num">Total stock</th><th class="pr-num">DIP stock</th><th>Item Type *</th><th>Local / Import *</th><th>Supplier</th><th>Required Qty *</th><th></th></tr></thead>
                 <tbody id="lines">{% for line in lines %}{% if line.is_new %}{% include "purchaserequest/_new_row.html" %}{% else %}{% include "purchaserequest/_row.html" %}{% endif %}{% endfor %}</tbody>
             </table>
         </div>
@@ -65,11 +73,12 @@
 
     <div class="pr-actions">
         <a class="btn-x" href="{% url 'purchaserequest:list' %}">Cancel</a>
-        {% if pr.status == 'submitted' %}
+        {% if pr.status == 'submitted' or pr.status == 'pricing' or pr.status == 'confirming' %}
         <button class="btn-x btn-primary-x" name="action" value="save">Save changes</button>
         {% else %}
         <button class="btn-x btn-outline-x" name="action" value="save">{% if pr.status == 'rejected' %}Save{% else %}Save draft{% endif %}</button>
-        <button class="btn-x btn-primary-x" name="action" value="submit"><i class="fas fa-paper-plane"></i> Submit for approval</button>
+        <button class="btn-x btn-outline-x" name="action" value="price_check"><i class="fas fa-tag"></i> Send for price check</button>
+        <button class="btn-x btn-primary-x" name="action" value="submit"><i class="fas fa-paper-plane"></i> Send to purchaser</button>
         {% endif %}
     </div>
 </form>
@@ -107,6 +116,27 @@
         typeAll.value = '';
     });
 
+    // Local / Import: each row is its own pair of round buttons.
+    let groups = 0;
+    function groupSource(row) {
+        const name = 'source' + (++groups);
+        row.querySelectorAll('[data-source]').forEach(radio => { radio.name = name; });
+    }
+    Array.from(lines.rows).forEach(groupSource);
+    const sourceAll = document.getElementById('sourceAll');
+    sourceAll.addEventListener('change', () => {
+        if (sourceAll.value) {
+            lines.querySelectorAll('[data-source][value="' + sourceAll.value + '"]').forEach(radio => { radio.checked = true; });
+        }
+        sourceAll.value = '';
+    });
+    form.addEventListener('submit', () => {
+        form.elements.sources.value = Array.from(lines.rows,
+            row => row.querySelector('[data-source]:checked')?.value || '').join(',');
+        form.elements.line_remarks.value = JSON.stringify(Array.from(lines.rows,
+            row => row.querySelector('[data-remarks]').value));
+    });
+
     function note(text) {
         const div = document.createElement('div');
         div.className = 'note';
@@ -127,6 +157,7 @@
                 cell.textContent = value === null ? '-' : value;
             });
             row.querySelector('[name="quantity"]').value = '';
+            groupSource(row);
             lines.appendChild(row);
         }
         results.hidden = true;
@@ -153,6 +184,7 @@
         if (full()) return;
         const row = document.getElementById('newRowTemplate').content.firstElementChild.cloneNode(true);
         row.querySelector('[name="description"]').value = search.value.trim().slice(0, 100);
+        groupSource(row);
         lines.appendChild(row);
         clearTimeout(timer);
         latest++;

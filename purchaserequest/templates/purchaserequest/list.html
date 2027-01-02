@@ -2,18 +2,17 @@
 {% block body %}
 <div class="sec-head">
     <h2>{% if approver %}All purchase requests{% else %}My purchase requests{% endif %}
-        {% if approver and waiting %}<a class="chip-x amber" href="?status=mine">{{ waiting }} waiting for your approval</a>{% endif %}</h2>
+        {% if waiting %}<a class="chip-x blue" href="?status=mine">{{ waiting }} waiting for you</a>{% endif %}</h2>
     <a class="btn-x btn-primary-x" href="{% url 'purchaserequest:new' %}"><i class="fas fa-plus"></i> New Request</a>
 </div>
 
-<div class="pill-row mb-2">
-    {% for value, label, count in tabs %}
-    <a class="pill {% if status == value %}active{% endif %}" href="?status={{ value }}&amp;q={{ query|urlencode }}">{{ label }}{% if count is not None %} ({{ count }}){% endif %}</a>
-    {% endfor %}
-</div>
-
-<form method="get" class="u-row mb-2">
-    <input type="hidden" name="status" value="{{ status }}">
+<form method="get" class="u-row mb-2 pr-search">
+    <select class="input-x pr-status" name="status" aria-label="Status" onchange="this.form.submit()">
+        {% if waiting or status == 'mine' %}<option value="mine" {% if status == 'mine' %}selected{% endif %}>Waiting for me ({{ waiting }})</option>{% endif %}
+        {% for value, label, count in tabs %}
+        <option value="{{ value }}" {% if status == value %}selected{% endif %}>{% if value %}{{ label }} ({{ count }}){% else %}All statuses{% endif %}</option>
+        {% endfor %}
+    </select>
     <input class="input-x" type="search" name="q" value="{{ query }}" placeholder="Search number, item, remarks{% if approver %}, user{% endif %}...">
     <button class="btn-x btn-outline-x">Search</button>
 </form>

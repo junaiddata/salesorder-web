@@ -9,29 +9,30 @@ from django.shortcuts import get_object_or_404, redirect, render
 from django.utils import timezone
 from django.views.decorators.http import require_GET, require_POST
 
-from .approvals import levels_without_approver, notify
+from .approvals import levels_without_approver, sources_without_purchaser
 from .exports import build_excel
 from .forms import MAX_LINES, HeaderForm, parse_lines, parse_quantity, selectable_items, supplier_names
 from .models import ApprovalAction, ApprovalLevel, PurchaseRequest, PurchaseRequestItem
-from .permissions import approval_level_ids, is_admin
+from .notices import approval_q, waiting_q
+from .permissions import approval_level_ids, is_admin, purchaser_sources
 from .supplier_mail import build_export_pdf
 
 SEARCH_LIMIT = 30
 
 
 def _visible_requests(user):
-    """Admins see every request; approvers also everything that is not a draft; everyone else only their own."""
+    """Admins see every request; approvers also everything that is not a draft; purchasers also the ones with their
+    Local / Import items; everyone else only their own."""
     qs = PurchaseRequest.objects.select_related('requested_by', 'decided_by', 'branch', 'department', 'level')
     if is_admin(user):
         return qs
     if approval_level_ids(user):
         return qs.filter(Q(requested_by=user) | ~Q(status=PurchaseRequest.DRAFT))
+    sources = purchaser_sources(user)
+    if sources:
+        theirs = PurchaseRequestItem.objects.filter(source__in=sources).values('request')
+        return qs.filter(Q(requested_by=user) | (Q(pk__in=theirs) & ~Q(status=PurchaseRequest.DRAFT)))
     return qs.filter(requested_by=user)
-
-
-def _waiting_for(qs, user):
-    """The requests this user can approve or reject now."""
-    return qs.filter(status=PurchaseRequest.SUBMITTED, level__in=approval_level_ids(user)).exclude(requested_by=user)
 
 
 def _get_request(user, pk, lock=False):
@@ -54,14 +55,15 @@ def _with_stock(lines):
 @login_required
 @require_GET
 def request_list(request):
-    approver = is_admin(request.user) or bool(approval_level_ids(request.user))
+    approver = (is_admin(request.user) or bool(approval_level_ids(request.user))
+                or bool(purchaser_sources(request.user)))
     qs = _visible_requests(request.user)
 
     counts = dict(qs.order_by().values_list('status').annotate(n=Count('id')))
     status = request.GET.get('status', '')
-    waiting = _waiting_for(qs, request.user).count()
+    waiting = qs.filter(waiting_q(request.user)).count()
     if status == 'mine':
-        qs = _waiting_for(qs, request.user)
+        qs = qs.filter(waiting_q(request.user))
     elif status in dict(PurchaseRequest.STATUS_CHOICES):
         qs = qs.filter(status=status)
     else:
@@ -141,7 +143,8 @@ def request_form(request, pk=None):
 
     errors = []
     if request.method == 'POST':
-        submit = request.POST.get('action') == 'submit'
+        action = request.POST.get('action')
+        submit = action in ('submit', 'price_check')    # send it on: to confirm, or for prices first
         header = HeaderForm(request.POST, instance=pr)
         with transaction.atomic():
             if pr:
@@ -153,6 +156,10 @@ def request_form(request, pk=None):
             if not header.is_valid():
                 errors = [f'{header.fields[name].label or name.title()}: {message}'
                           for name, found in header.errors.items() for message in found] + errors
+            if not errors and (submit or (pr and pr.status in PurchaseRequest.PURCHASER_STATUSES)):
+                missing = sources_without_purchaser({line['source'] for line in lines})
+                if missing:
+                    errors = [f'No purchaser is set for {", ".join(missing)}. Ask an admin to add one, or save as draft.']
             if submit and not errors:
                 missing = levels_without_approver(request.user)
                 if missing:
@@ -167,22 +174,28 @@ def request_form(request, pk=None):
                     setattr(pr, name, header.cleaned_data[name])
                     setattr(pr, f'{name}_note', header.cleaned_data[f'{name}_note'])
                 if submit:
-                    pr.status = PurchaseRequest.SUBMITTED
+                    pr.status = PurchaseRequest.PRICING if action == 'price_check' else PurchaseRequest.CONFIRMING
                     pr.submitted_at = timezone.now()
                     pr.decided_by = pr.decided_at = None
                     pr.reject_reason = ''
-                    pr.level = ApprovalLevel.objects.first()    # every submission starts at the first level
+                    pr.level = None    # the approvals start once the purchaser has confirmed
+                pr.requester_notice = False
                 pr.save()
+                # Prices are the purchaser's: a line that stays keeps the one it had.
+                prices = {str(line.pk): (line.source, line.unit_price) for line in pr.lines.all()}
+                for line in lines:
+                    source, price = prices.get(line['line_id'], ('', None))
+                    line['unit_price'] = price if source == line['source'] else None
                 pr.lines.all().delete()
                 PurchaseRequestItem.objects.bulk_create([PurchaseRequestItem(
                     request=pr, item=line['item'], item_code=line['item_code'], description=line['description'],
                     upc=line['upc'], quantity=line['quantity'], requested_quantity=line['quantity'],
-                    item_type=line['item_type'], supplier=line['supplier'],
+                    item_type=line['item_type'], source=line['source'], supplier=line['supplier'],
+                    unit_price=line['unit_price'], remarks=line['remarks'],
                     is_new=line.get('is_new', False), brand=line.get('brand', ''), model_number=line.get('model_number', ''),
                 ) for line in lines])
-                if submit:
-                    notify(request, pr)
-                messages.success(request, f'{pr.number} {"submitted for approval" if submit else "saved"}.')
+                sent = {'price_check': 'sent for price check', 'submit': 'sent to the purchaser'}
+                messages.success(request, f'{pr.number} {sent.get(action, "saved")}.')
                 return redirect('purchaserequest:detail', pk=pr.pk)
         chosen = {name: request.POST.get(name, '') for name in ('branch', 'department')}
         needed_by = request.POST.get('needed_by', '')
@@ -201,7 +214,9 @@ def request_form(request, pk=None):
         lines = [{
             'line_id': str(line.pk), 'item_id': str(line.item_id or ''), 'item': line.item,
             'item_code': line.item_code, 'description': line.description, 'upc': line.upc,
-            'quantity': line.quantity, 'item_type': line.item_type, 'supplier': line.supplier,
+            'quantity': line.quantity, 'item_type': line.item_type, 'source': line.source,
+            'remarks': line.remarks,
+            'supplier': line.supplier,
             'is_new': line.is_new, 'brand': line.brand, 'model_number': line.model_number,
         } for line in pr.lines.select_related('item')] if pr else []
 
@@ -226,11 +241,22 @@ def request_detail(request, pk):
     lines = list(pr.lines.select_related('item'))
     admin = is_admin(request.user)
     owner = pr.requested_by_id == request.user.pk
+    if owner and pr.requester_notice:    # seen now (update() leaves updated_at, which the approval page checks)
+        PurchaseRequest.objects.filter(pk=pr.pk).update(requester_notice=False)
+    mine = purchaser_sources(request.user) if pr.status in PurchaseRequest.PURCHASER_STATUSES else set()
+    for line in lines:
+        line.to_purchase = line.source in mine and not line.purchaser_done
+    can_purchase = any(line.to_purchase for line in lines)
+    totals = [line.total for line in lines if line.total is not None]
     return render(request, 'purchaserequest/detail.html', {
+        'can_purchase': can_purchase, 'line_ids': ','.join(str(line.pk) for line in lines),
+        'show_price': bool(totals) or can_purchase, 'grand_total': sum(totals) if totals else None,
+        'unpriced': len(lines) - len(totals), 'suppliers': supplier_names() if can_purchase else [],
+        'can_answer_price': owner and pr.status == PurchaseRequest.PRICED,
         'pr': pr, 'lines': lines, 'actions': pr.actions.select_related('user'), 'emails': pr.emails.select_related('user'),
         'can_edit': owner and pr.is_editable,
         'can_delete': owner and pr.is_deletable,
-        'can_decide': _waiting_for(PurchaseRequest.objects.filter(pk=pr.pk), request.user).exists(),
+        'can_decide': PurchaseRequest.objects.filter(approval_q(request.user), pk=pr.pk).exists(),
         'can_order': admin and pr.status == PurchaseRequest.APPROVED,
         'can_export': pr.status in (PurchaseRequest.APPROVED, PurchaseRequest.ORDERED),
     })
@@ -287,10 +313,10 @@ def request_decide(request, pk):
     if pr.status != PurchaseRequest.SUBMITTED:
         pr.decided_by = request.user
         pr.decided_at = timezone.now()
+    pr.requester_notice = pr.status != PurchaseRequest.SUBMITTED
     pr.save()
     ApprovalAction.objects.create(request=pr, level_name=level.name, user=request.user,
                                   approved=action == 'approve', note=note)
-    notify(request, pr)
     messages.success(request, f'{pr.number}: {"approved" if action == "approve" else "rejected"} as {level.name}.')
     return back
 

@@ -7,14 +7,16 @@ import fitz
 from django.contrib.auth.models import User
 from django.core import mail
 from django.core.management import call_command
-from django.test import TestCase, override_settings
+from django.template import RequestContext, Template
+from django.template.loader import get_template
+from django.test import RequestFactory, TestCase, override_settings
 from django.urls import reverse
 from django.utils import timezone
 from openpyxl import load_workbook
 
 from so.models import Items, Role, SAPPurchaseOrder
 
-from .models import ApprovalLevel, Branch, Department, PurchaseRequest
+from .models import ApprovalLevel, Branch, Department, Purchaser, PurchaseRequest
 
 
 class PurchaseRequestTests(TestCase):
@@ -29,6 +31,9 @@ class PurchaseRequestTests(TestCase):
         self.levels = list(ApprovalLevel.objects.all())
         for level, users in zip(self.levels, ([self.director], [self.accounts, self.accounts2], [self.manager])):
             level.approvers.set(users)
+        self.rekha, self.nihad = [User.objects.create_user(name, password='x') for name in ('rekha', 'nihad')]
+        Purchaser.objects.get(source='local').users.set([self.rekha])
+        Purchaser.objects.get(source='import').users.set([self.nihad])
         self.item = Items.objects.create(item_code='BM-101', item_description='Basin mixer <chrome>',
                                          item_upvc='629000', item_firm='ACME', total_available_stock=12)
         self.item2 = Items.objects.create(item_code='PV-004', item_description='PVC pipe', item_firm='ACME')
@@ -40,7 +45,8 @@ class PurchaseRequestTests(TestCase):
         rows = rows if rows is not None else [('', self.item.pk, '50')]
         data = {'branch': self.branch.pk, 'department': self.department.pk, 'needed_by': self.needed, 'remarks': '=1+1', 'action': action,
                 'line_id': [r[0] for r in rows], 'item_id': [r[1] for r in rows], 'quantity': [r[2] for r in rows],
-                'item_type': ['regular'] * len(rows)}
+                'item_type': ['regular'] * len(rows),
+                'sources': ','.join(['local'] * len(rows))}
         data.update(extra)
         return self.client.post(url or reverse('purchaserequest:new'), data)
 
@@ -48,7 +54,35 @@ class PurchaseRequestTests(TestCase):
         self.client.force_login(self.user)
         response = self.post_form(action=action, **kwargs)
         self.assertEqual(response.status_code, 302)
-        return PurchaseRequest.objects.latest('id')
+        pr = PurchaseRequest.objects.latest('id')
+        if action == 'submit':    # on to the approvals
+            self.confirm(pr)
+        return pr
+
+    def purchase(self, user, pr, action='done', price='', **data):
+        """The purchaser's step, posting what their page shows."""
+        previous = self.client.session.get('_auth_user_id')
+        self.client.force_login(user)
+        lines = list(pr.lines.all())
+        fields = {'action': action, 'lines': ','.join(str(l.pk) for l in lines)}
+        for line in lines:
+            fields.update({f'quantity_{line.pk}': str(line.quantity), f'supplier_{line.pk}': line.supplier,
+                           f'price_{line.pk}': price})
+        fields.update(data)
+        response = self.client.post(reverse('purchaserequest:purchase', args=[pr.pk]), fields)
+        if previous:
+            self.client.force_login(User.objects.get(pk=previous))
+        pr.refresh_from_db()
+        return response
+
+    def confirm(self, pr):
+        for user, source in ((self.rekha, 'local'), (self.nihad, 'import')):
+            if pr.lines.filter(source=source, purchaser_done=False).exists():
+                self.purchase(user, pr)
+
+    def waiting(self, user):
+        self.client.force_login(user)
+        return self.client.get(reverse('purchaserequest:list')).context['waiting']
 
     def decide(self, pr, **data):
         pr.refresh_from_db()
@@ -59,6 +93,9 @@ class PurchaseRequestTests(TestCase):
 
     def approve(self, pr, **data):
         """Approves at all three levels; quantities passed apply from the first."""
+        pr.refresh_from_db()
+        if pr.status == 'confirming':
+            self.confirm(pr)
         for user in (self.director, self.accounts, self.manager):
             self.client.force_login(user)
             pr.refresh_from_db()
@@ -210,6 +247,57 @@ class PurchaseRequestTests(TestCase):
         self.assertEqual(self.client.get(url).status_code, 200)
         self.assertEqual(self.client.get(reverse('purchaserequest:detail', args=[pr.pk])).status_code, 200)
 
+    def test_local_or_import_is_required_and_kept(self):
+        self.client.force_login(self.user)
+        for value in ('', 'other'):
+            self.assertContains(self.post_form(sources=value), 'select Local or Import')
+        self.assertContains(self.post_form(sources='local,import'), 'not received correctly')
+        self.assertEqual(PurchaseRequest.objects.count(), 0)
+
+        pr = self.create(action='save', rows=[('', self.item.pk, '1'), ('', self.item2.pk, '2')],
+                         sources='import,local')
+        self.assertEqual([l.source for l in pr.lines.all()], ['import', 'local'])
+        url = reverse('purchaserequest:edit', args=[pr.pk])
+        self.assertContains(self.client.get(url), 'value="import" form="prNoSubmit" checked')
+        self.assertContains(self.client.get(reverse('purchaserequest:detail', args=[pr.pk])), '<td>Import</td>')
+
+        # A line saved before the field existed still opens.
+        pr.lines.update(source='')
+        self.assertEqual(self.client.get(url).status_code, 200)
+
+        pr = self.create(sources='import')
+        self.approve(pr)
+        excel = self.client.get(reverse('purchaserequest:export_excel', args=[pr.pk]))
+        values = [c.value for row in load_workbook(BytesIO(excel.content)).active.iter_rows() for c in row]
+        self.assertIn('Import', values)
+        pdf = self.client.get(reverse('purchaserequest:export_pdf', args=[pr.pk]))
+        text = ''.join(page.get_text() for page in fitz.open(stream=pdf.content, filetype='pdf'))
+        self.assertNotIn('Import', text)
+
+    def test_item_remarks_are_optional_kept_and_not_on_the_pdf(self):
+        self.client.force_login(self.user)
+        for bad in ('not json', '["a", "b"]', '[1]', '{"a": 1}'):
+            self.assertContains(self.post_form(line_remarks=bad), 'not received correctly')
+        self.assertContains(self.post_form(line_remarks='["%s"]' % ('x' * 256)), 'up to 255 characters')
+        self.assertEqual(PurchaseRequest.objects.count(), 0)
+        self.assertEqual(self.create(action='save').lines.get().remarks, '')
+
+        pr = self.create(action='save', rows=[('', self.item.pk, '1'), ('', self.item2.pk, '2')],
+                         line_remarks='["  =White,  matt only ", ""]')
+        self.assertEqual([l.remarks for l in pr.lines.all()], ['=White, matt only', ''])
+        self.assertContains(self.client.get(reverse('purchaserequest:edit', args=[pr.pk])), 'value="=White, matt only"')
+
+        pr = self.create(line_remarks='["=White, matt only"]')
+        self.assertContains(self.client.get(reverse('purchaserequest:detail', args=[pr.pk])), '=White, matt only')
+        self.approve(pr)
+        excel = self.client.get(reverse('purchaserequest:export_excel', args=[pr.pk]))
+        cells = [c for row in load_workbook(BytesIO(excel.content)).active.iter_rows() for c in row]
+        self.assertIn('=White, matt only', [c.value for c in cells])
+        self.assertFalse([c for c in cells if c.data_type == 'f'])
+        pdf = self.client.get(reverse('purchaserequest:export_pdf', args=[pr.pk]))
+        text = ''.join(page.get_text() for page in fitz.open(stream=pdf.content, filetype='pdf'))
+        self.assertNotIn('matt only', text)
+
     def test_supplier_is_optional_suggested_and_kept(self):
         for number, name in enumerate(('Gulf Pipes LLC', 'gulf  pipes llc', 'Roma Spa')):
             SAPPurchaseOrder.objects.create(po_number=str(number), supplier_name=name)
@@ -329,15 +417,17 @@ class PurchaseRequestTests(TestCase):
         self.assertContains(self.client.get(url), 'BM-101')
         self.post_form(url, rows=[(str(line.pk), line.item_id, '3'), ('', self.item2.pk, '4.5')])
         pr.refresh_from_db()
-        self.assertEqual(pr.status, 'submitted')
+        self.assertEqual(pr.status, 'confirming')
         self.assertEqual([str(l.quantity) for l in pr.lines.all()], ['3.00', '4.50'])
 
-        # Still editable while waiting for approval, and it stays submitted.
+        # Still editable until the purchaser has confirmed, and it stays with the purchaser.
         self.assertContains(self.client.get(url), 'Save changes')
         line = pr.lines.first()
         self.post_form(url, action='save', rows=[(str(line.pk), line.item_id, '8')])
         pr.refresh_from_db()
-        self.assertEqual((pr.status, str(pr.lines.get().quantity)), ('submitted', '8.00'))
+        self.assertEqual((pr.status, str(pr.lines.get().quantity)), ('confirming', '8.00'))
+        self.confirm(pr)
+        self.assertEqual(self.client.get(url).status_code, 302)     # locked once confirmed
 
         self.client.force_login(self.admin)
         self.approve(pr)
@@ -400,12 +490,12 @@ class PurchaseRequestTests(TestCase):
         line = pr.lines.get()
         self.post_form(reverse('purchaserequest:edit', args=[pr.pk]), rows=[(str(line.pk), line.item_id, '5')])
         pr.refresh_from_db()
-        self.assertEqual((pr.status, pr.reject_reason, pr.decided_by), ('submitted', '', None))
+        self.assertEqual((pr.status, pr.reject_reason, pr.decided_by), ('confirming', '', None))
 
     def test_three_levels_in_order(self):
-        with self.captureOnCommitCallbacks(execute=True):
-            pr = self.create()
-        self.assertEqual((pr.status_label, mail.outbox[-1].to), ('Waiting for Sales Director', ['director@example.com']))
+        pr = self.create()
+        self.assertEqual(pr.status_label, 'Waiting for Sales Director')
+        self.assertEqual([self.waiting(u) for u in (self.director, self.accounts, self.manager)], [1, 0, 0])
         line = pr.lines.get()
         data = {'action': 'approve', f'quantity_{line.pk}': '50'}
         for user in (self.accounts, self.manager, self.admin):    # not their turn, or not an approver
@@ -413,10 +503,10 @@ class PurchaseRequestTests(TestCase):
             self.assertEqual(self.decide(pr, **data).status_code, 403)
 
         self.client.force_login(self.director)
-        with self.captureOnCommitCallbacks(execute=True):
-            self.decide(pr, **data)
+        self.decide(pr, **data)
         self.assertEqual((pr.status, pr.level), ('submitted', self.levels[1]))
-        self.assertEqual(sorted(mail.outbox[-1].to), ['acc1@example.com', 'acc2@example.com'])
+        self.assertEqual([self.waiting(u) for u in (self.director, self.accounts, self.accounts2)], [0, 1, 1])
+        self.client.force_login(self.director)
         self.assertEqual(self.decide(pr, **data).status_code, 403)    # director cannot approve twice
 
         self.client.force_login(self.user)    # locked after the first approval
@@ -435,11 +525,15 @@ class PurchaseRequestTests(TestCase):
         self.client.force_login(self.user)    # starts again at the first level
         self.post_form(reverse('purchaserequest:edit', args=[pr.pk]), rows=[(str(line.pk), line.item_id, '20')])
         pr.refresh_from_db()
+        self.confirm(pr)
         self.assertEqual(pr.level, self.levels[0])
-        with self.captureOnCommitCallbacks(execute=True):
-            self.approve(pr)
-        self.assertEqual((pr.status, mail.outbox[-1].subject), ('approved', f'Purchase request {pr.number} was approved'))
-        self.assertEqual(pr.actions.count(), 6)
+        self.approve(pr)
+        self.assertEqual(pr.status, 'approved')
+        self.assertEqual(len(mail.outbox), 0)    # notices are on screen only
+        self.assertEqual(self.waiting(self.user), 1)
+        self.client.get(reverse('purchaserequest:detail', args=[pr.pk]))
+        self.assertEqual(self.waiting(self.user), 0)    # seen
+        self.assertEqual(pr.actions.filter(decision='').count(), 6)
         self.assertContains(self.client.get(reverse('purchaserequest:detail', args=[pr.pk])), 'quantity 50 to 40')
         excel = self.client.get(reverse('purchaserequest:export_excel', args=[pr.pk]))
         values = [c.value for row in load_workbook(BytesIO(excel.content)).active.iter_rows() for c in row]
@@ -449,6 +543,7 @@ class PurchaseRequestTests(TestCase):
     def test_nobody_approves_their_own_and_every_level_needs_someone(self):
         self.client.force_login(self.manager)    # the only approver of the last level
         self.assertContains(self.post_form(), 'No approver is set for Manager')
+        self.assertContains(self.post_form(action='price_check'), 'No approver is set for Manager')
         self.assertEqual(self.post_form(action='save').status_code, 302)
         self.levels[2].approvers.add(self.admin)
         self.assertEqual(self.post_form().status_code, 302)
@@ -462,10 +557,14 @@ class PurchaseRequestTests(TestCase):
             level.approvers.clear()
         for name in ('accounts1', 'accounts2', 'manager'):
             User.objects.create_user(name)
+        for purchaser in Purchaser.objects.all():
+            purchaser.users.clear()
         call_command('setup_approvers', stdout=StringIO())
         call_command('setup_approvers', stdout=StringIO())
         self.assertEqual([sorted(u.username for u in l.approvers.all()) for l in self.levels],
                          [['salesdirector'], ['accounts1', 'accounts2'], ['manager']])
+        self.assertEqual({p.source: [u.username for u in p.users.all()] for p in Purchaser.objects.all()},
+                         {'local': ['rekha'], 'import': ['nihad']})
 
     def test_stale_page_cannot_approve(self):
         pr = self.create()
@@ -488,3 +587,148 @@ class PurchaseRequestTests(TestCase):
         self.client.force_login(self.user)
         self.client.post(reverse('purchaserequest:delete', args=[pr.pk]))
         self.assertTrue(PurchaseRequest.objects.filter(pk=pr.pk).exists())
+
+    def test_price_check_with_both_purchasers(self):
+        pr = self.create(action='price_check', rows=[('', self.item.pk, '5'), ('', self.item2.pk, '2')],
+                         sources='local,import')
+        url = reverse('purchaserequest:detail', args=[pr.pk])
+        self.assertEqual((pr.status, pr.status_label), ('pricing', 'Waiting for price (Local, Import)'))
+        self.assertEqual([self.waiting(u) for u in (self.rekha, self.nihad, self.director)], [1, 1, 0])
+        local, imported = pr.lines.all()
+
+        self.client.force_login(self.rekha)    # prices only their own item
+        page = self.client.get(url)
+        self.assertContains(page, f'name="price_{local.pk}"')
+        self.assertNotContains(page, f'name="price_{imported.pk}"')
+        self.purchase(self.rekha, pr, price='')                       # a price is required in a price check
+        self.assertFalse(pr.lines.get(pk=local.pk).purchaser_done)
+        self.purchase(self.rekha, pr, price='12.50', **{f'price_{imported.pk}': '999'})
+        self.assertEqual([l.unit_price and str(l.unit_price) for l in pr.lines.all()], ['12.50', None])
+        self.assertEqual((pr.status, self.waiting(self.rekha), self.waiting(self.user)), ('pricing', 0, 0))
+        self.client.force_login(self.user)    # locked once a purchaser has priced
+        self.assertEqual(self.client.get(reverse('purchaserequest:edit', args=[pr.pk])).status_code, 302)
+
+        self.purchase(self.nihad, pr, price='100')
+        self.assertEqual((pr.status, self.waiting(self.user), self.waiting(self.director)), ('priced', 1, 0))
+        self.client.force_login(self.user)
+        page = self.client.get(url)
+        self.assertContains(page, 'Make purchase request')
+        self.assertContains(page, '262.50')    # 5 x 12.50 + 2 x 100
+        self.assertEqual(self.waiting(self.user), 1)    # still waiting for an answer
+
+        answer = reverse('purchaserequest:price_answer', args=[pr.pk])
+        self.client.force_login(self.rekha)
+        self.assertEqual(self.client.post(answer, {'action': 'purchase'}).status_code, 403)
+        self.client.force_login(self.user)
+        self.client.post(answer, {'action': 'purchase'})
+        pr.refresh_from_db()
+        self.assertEqual((pr.status, self.waiting(self.rekha), self.waiting(self.nihad)), ('confirming', 1, 1))
+        self.confirm(pr)    # the price fields are sent empty by confirm(), which clears them
+        self.assertEqual((pr.status, pr.level), ('submitted', self.levels[0]))
+        self.approve(pr)
+        self.assertEqual(pr.status, 'approved')
+
+    def test_prices_reach_approvers_and_excel_but_not_the_supplier_pdf(self):
+        pr = self.create(action='price_check', rows=[('', self.item.pk, '4')])
+        self.purchase(self.rekha, pr, price='37.25')
+        self.client.force_login(self.user)
+        self.client.post(reverse('purchaserequest:price_answer', args=[pr.pk]), {'action': 'purchase'})
+        pr.refresh_from_db()
+        self.purchase(self.rekha, pr, price='37.25')
+        self.client.force_login(self.director)
+        self.assertContains(self.client.get(reverse('purchaserequest:detail', args=[pr.pk])), '149.00')
+        self.approve(pr)
+        excel = self.client.get(reverse('purchaserequest:export_excel', args=[pr.pk]))
+        values = [c.value for row in load_workbook(BytesIO(excel.content)).active.iter_rows() for c in row]
+        self.assertIn(149, values)
+        self.assertNotIn('Approved by Purchaser (Local)', values)
+        self.assertContains(self.client.get(reverse('purchaserequest:detail', args=[pr.pk])), 'id="historyDialog"')
+        pdf = self.client.get(reverse('purchaserequest:export_pdf', args=[pr.pk]))
+        text = ''.join(page.get_text() for page in fitz.open(stream=pdf.content, filetype='pdf'))
+        for hidden in ('37.25', '149'):
+            self.assertNotIn(hidden, text)
+
+    def test_change_after_prices_keeps_them(self):
+        pr = self.create(action='price_check')
+        self.purchase(self.rekha, pr, price='10')
+        self.client.force_login(self.user)
+        self.client.post(reverse('purchaserequest:price_answer', args=[pr.pk]), {'action': 'change'})
+        pr.refresh_from_db()
+        self.assertEqual(pr.status, 'draft')
+        line = pr.lines.get()
+        self.post_form(reverse('purchaserequest:edit', args=[pr.pk]), action='save',
+                       rows=[(str(line.pk), line.item_id, '7')])
+        self.assertEqual(str(pr.lines.get().unit_price), '10.00')
+
+    def test_send_back_and_stale_pages(self):
+        pr = self.create(action='price_check')
+        self.purchase(self.rekha, pr, price='1', lines='0')    # opened before the requester saved again
+        self.assertEqual(pr.status, 'pricing')
+        self.purchase(self.rekha, pr, action='return')                  # reason required
+        self.assertEqual(pr.status, 'pricing')
+        self.purchase(self.rekha, pr, action='return', reason='Which size?')
+        self.assertEqual((pr.status, pr.status_label, pr.reject_reason), ('draft', 'Sent back', 'Which size?'))
+        self.assertEqual((self.waiting(self.rekha), self.waiting(self.user)), (0, 1))
+        self.client.force_login(self.user)
+        self.assertContains(self.client.get(reverse('purchaserequest:detail', args=[pr.pk])), 'Which size?')
+        self.assertEqual(self.client.get(reverse('purchaserequest:edit', args=[pr.pk])).status_code, 200)
+        self.assertEqual(self.waiting(self.user), 0)
+
+    def test_only_the_right_purchaser(self):
+        pr = self.create(action='price_check')    # a local item
+        self.assertEqual(self.purchase(self.director, pr, price='1').status_code, 403)
+        self.assertEqual(self.purchase(self.nihad, pr, price='1').status_code, 404)
+        self.assertEqual(pr.status, 'pricing')
+        Purchaser.objects.get(source='local').users.add(self.nihad)    # as a backup
+        self.purchase(self.nihad, pr, price='1')
+        self.assertEqual(pr.status, 'priced')
+
+    def test_purchaser_needed_and_request_already_in_approval(self):
+        Purchaser.objects.get(source='import').users.clear()
+        self.client.force_login(self.user)
+        self.assertContains(self.post_form(sources='import'), 'No purchaser is set for Import')
+        self.assertEqual(self.post_form(sources='import', action='save').status_code, 302)
+
+        # A request that was waiting for approval before there were purchasers can still be edited.
+        pr = self.create(action='save')
+        PurchaseRequest.objects.filter(pk=pr.pk).update(status='submitted', level=self.levels[0])
+        self.assertEqual(self.client.get(reverse('purchaserequest:edit', args=[pr.pk])).status_code, 200)
+
+    def test_so_home_button_goes_to_the_users_own_dashboard(self):
+        role = Role.objects.create(user=self.user, role='Salesman')
+        link = '<a href="{}" class="app-nav-ghost">'
+        for who, company, name in ((self.user, 'Junaid', 'sales_home'),
+                                   (self.user, 'Alabama', 'alabama:alabama_sales_home'),
+                                   (self.admin, None, 'home')):
+            if company:
+                Role.objects.filter(pk=role.pk).update(company=company)
+            self.client.force_login(User.objects.get(pk=who.pk))
+            self.assertContains(self.client.get(reverse('purchaserequest:list')), link.format(reverse(name)))
+
+    def test_bell_lists_what_is_waiting_and_why(self):
+        pr = self.create(action='price_check')
+        url = reverse('purchaserequest:detail', args=[pr.pk])
+        self.client.force_login(self.rekha)
+        page = self.client.get(url)
+        self.assertContains(page, 'This request: <strong>Enter the price</strong>')
+        self.assertContains(page, f'<strong>{pr.number}</strong> &middot; Enter the price')
+        self.client.force_login(self.director)
+        page = self.client.get(url)
+        self.assertContains(page, 'Nothing is waiting for you.')
+        self.assertNotContains(page, 'This request:')
+        self.purchase(self.rekha, pr, price='3')
+        self.client.force_login(self.user)
+        self.assertContains(self.client.get(reverse('purchaserequest:list')), f'<strong>{pr.number}</strong> &middot; Prices are ready')
+
+    def test_red_number_on_the_home_pages_and_login(self):
+        self.create(action='price_check')
+        response = self.client.post(reverse('logout'))
+        response = self.client.post(reverse('login'), {'username': 'rekha', 'password': 'x'})
+        self.assertRedirects(response, reverse('purchaserequest:list'))
+        self.assertContains(self.client.get(reverse('purchaserequest:list')), 'class="pr-badge">1<')
+        for name in ('so/home.html', 'so/sales_home.html'):
+            request = RequestFactory().get('/')
+            request.user = self.rekha
+            html = Template('{% load purchase_notices %}{% pr_waiting_count as n %}{{ n }}').render(RequestContext(request))
+            self.assertEqual(html, '1')
+            self.assertIn('pr_waiting_count', get_template(name).template.source)

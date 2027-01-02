@@ -1,6 +1,6 @@
 from django.urls import path
 
-from . import send_views, views
+from . import purchase_views, send_views, views
 
 app_name = 'purchaserequest'
 
@@ -13,6 +13,8 @@ urlpatterns = [
     path('<int:pk>/', views.request_detail, name='detail'),
     path('<int:pk>/edit/', views.request_form, name='edit'),
     path('<int:pk>/decide/', views.request_decide, name='decide'),
+    path('<int:pk>/purchase/', purchase_views.request_purchase, name='purchase'),
+    path('<int:pk>/price-answer/', purchase_views.request_price_answer, name='price_answer'),
     path('<int:pk>/ordered/', views.request_ordered, name='ordered'),
     path('<int:pk>/send/', send_views.request_send, name='send'),
     path('<int:pk>/delete/', views.request_delete, name='delete'),

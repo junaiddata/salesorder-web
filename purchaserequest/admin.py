@@ -1,7 +1,7 @@
 from django.contrib import admin
 
-from .models import (ApprovalAction, ApprovalLevel, Branch, Department, PurchaseRequest, PurchaseRequestItem,
-                     SupplierContact, SupplierEmail)
+from .models import (ApprovalAction, ApprovalLevel, Branch, Department, Purchaser, PurchaseRequest,
+                     PurchaseRequestItem, SupplierContact, SupplierEmail)
 
 
 @admin.register(Branch, Department)
@@ -30,10 +30,28 @@ class ApprovalLevelAdmin(admin.ModelAdmin):
         return False
 
 
+@admin.register(Purchaser)
+class PurchaserAdmin(admin.ModelAdmin):
+    list_display = ('__str__', 'user_names')
+    readonly_fields = ('source',)
+    filter_horizontal = ('users',)    # add a second person as backup
+
+    @admin.display(description='users')
+    def user_names(self, purchaser):
+        return ', '.join(purchaser.users.values_list('username', flat=True)) or '-'
+
+    # Only Local and Import exist.
+    def has_add_permission(self, request):
+        return False
+
+    def has_delete_permission(self, request, obj=None):
+        return False
+
+
 class ApprovalActionInline(admin.TabularInline):
     model = ApprovalAction
     extra = 0
-    fields = readonly_fields = ('level_name', 'user', 'approved', 'note', 'created_at')
+    fields = readonly_fields = ('level_name', 'user', 'approved', 'decision', 'note', 'created_at')
     can_delete = False
 
     def has_add_permission(self, request, obj=None):

@@ -1,4 +1,5 @@
 """Reads and checks the posted request lines."""
+import json
 from decimal import Decimal, InvalidOperation
 
 from django import forms
@@ -100,6 +101,21 @@ def parse_lines(post, user, existing_request=None):
     if len(suppliers) != len(line_ids):
         return [], ['The item rows were not received correctly. Please reload the page and try again.']
 
+    # Local / Import of all rows comes in one field ("local,import,..."), to stay under Django's field limit.
+    sources = post['sources'].split(',') if 'sources' in post else []
+    if line_ids and len(sources) != len(line_ids):
+        return [], ['The item rows were not received correctly. Please reload the page and try again.']
+
+    # The item remarks come the same way, as a JSON list because the text may hold commas. They are optional.
+    remarks = [''] * len(line_ids)
+    if line_ids and post.get('line_remarks'):
+        try:
+            remarks = json.loads(post['line_remarks'])
+        except ValueError:
+            remarks = None
+        if not (isinstance(remarks, list) and len(remarks) == len(line_ids) and all(isinstance(r, str) for r in remarks)):
+            return [], ['The item rows were not received correctly. Please reload the page and try again.']
+
     if len(line_ids) > MAX_LINES:
         return [], [f'A request can have up to {MAX_LINES} items. Split it into more than one request.']
 
@@ -134,6 +150,14 @@ def parse_lines(post, user, existing_request=None):
             errors.append(f'Row {number} ({line["item_code"] or line["description"]}): select Regular or Special.')
             item_type = ''
         line['item_type'] = item_type
+        source = sources[number - 1]
+        if source not in dict(PurchaseRequestItem.SOURCE_CHOICES):
+            errors.append(f'Row {number} ({line["item_code"] or line["description"]}): select Local or Import.')
+            source = ''
+        line['source'] = source
+        line['remarks'] = ' '.join(remarks[number - 1].split())
+        if len(line['remarks']) > 255:
+            errors.append(f'Row {number}: the item remarks can be up to 255 characters.')
         line['supplier'] = ' '.join(suppliers[number - 1].split())
         if len(line['supplier']) > 255:
             errors.append(f'Row {number}: the supplier name can be up to 255 characters.')

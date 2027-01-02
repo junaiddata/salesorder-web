@@ -8,7 +8,10 @@
         <input type="hidden" name="model_number" value="">
         <span data-field="item_code">{{ line.item_code }}</span>
     </td>
-    <td data-field="description">{{ line.description }}</td>
+    <td>
+        <div data-field="description">{{ line.description }}</div>
+        {% include "purchaserequest/_remarks.html" %}
+    </td>
     <td data-field="upc">{{ line.upc }}</td>
     <td class="pr-num" data-field="total_stock">{{ line.total_stock|floatformat:"-2"|default:"-" }}</td>
     <td class="pr-num" data-field="dip_stock">{{ line.dip_stock|floatformat:"-2"|default:"-" }}</td>
@@ -17,6 +20,7 @@
         <option value="regular" {% if line.item_type == 'regular' %}selected{% endif %}>Regular</option>
         <option value="special" {% if line.item_type == 'special' %}selected{% endif %}>Special</option>
     </select></td>
+    {% include "purchaserequest/_source.html" %}
     <td><input class="input-x pr-supplier" type="text" name="supplier" value="{{ line.supplier }}" maxlength="255" list="supplierNames" autocomplete="off" placeholder="Type to search" aria-label="Supplier name"></td>
     <td><input class="input-x pr-qty" type="number" name="quantity" value="{{ line.quantity|stringformat:'s' }}" min="0.01" step="0.01" required aria-label="Required Qty"></td>
     <td><button type="button" class="btn-x sm btn-danger-x" data-remove aria-label="Remove item"><i class="fas fa-xmark"></i></button></td>

@@ -1,0 +1,5 @@
+<td><div class="pr-source" role="radiogroup" aria-label="Local or Import">
+    {# The script gives each row its own group name. form="..." points nowhere, so these are not posted one by one. #}
+    <label><input type="radio" data-source value="local" form="prNoSubmit" {% if line.source == 'local' %}checked{% endif %}> Local</label>
+    <label><input type="radio" data-source value="import" form="prNoSubmit" {% if line.source == 'import' %}checked{% endif %}> Import</label>
+</div></td>

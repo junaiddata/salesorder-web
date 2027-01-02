@@ -1611,8 +1611,8 @@ def export_sales_order_to_excel(request, order_id):
     return response
 
 def _no_role_home(user):
-    """Purchase request approvers may have no role, and the home page is for Admins only."""
-    if not getattr(user, 'role', None) and user.approval_levels.exists():
+    """Purchase request approvers and purchasers may have no role, and the home page is for Admins only."""
+    if not getattr(user, 'role', None) and (user.approval_levels.exists() or user.purchaser_groups.exists()):
         return 'purchaserequest:list'
     return 'home'
 
